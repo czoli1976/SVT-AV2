@@ -21,6 +21,7 @@
  *   SIMD versions are checked against them in intrapred_test.cc)
  * - avm_{smooth, smooth_v, smooth_h}_predictor_wxh_avx2 and the rectangular
  *   avm_dc_predictor_wxh_avx2
+ * - avm_{smooth, smooth_v, smooth_h}_predictor_wxh_neon
  *
  * Test strategy:
  * The 8-bit predictor must produce exactly the samples of its
@@ -224,6 +225,20 @@ INSTANTIATE_TEST_SUITE_P(
                       SVT_PARAMS_AV1_SIZES(dc_top), SVT_PARAM(dc, 4, 4),
                       SVT_PARAM(dc, 8, 8), SVT_PARAM(dc, 16, 16),
                       SVT_PARAM(dc, 32, 32), SVT_PARAM(dc, 64, 64)));
+
+#ifdef ARCH_AARCH64
+#define NEON_PARAM(type, w, h, unused)                            \
+    std::make_tuple(w,                                            \
+                    h,                                            \
+                    &avm_highbd_##type##_predictor_##w##x##h##_c, \
+                    &avm_##type##_predictor_##w##x##h##_neon,     \
+                    false)
+
+INSTANTIATE_TEST_SUITE_P(NEON, AvmLbdIntraPredTest,
+                         ::testing::Values(ALL_SIZES(NEON_PARAM, smooth, 0),
+                                           ALL_SIZES(NEON_PARAM, smooth_v, 0),
+                                           ALL_SIZES(NEON_PARAM, smooth_h, 0)));
+#endif  // ARCH_AARCH64
 
 #ifdef ARCH_X86_64
 #define AVX2_PARAM(type, w, h, unused)                            \
