@@ -39,6 +39,7 @@ typedef struct SvtKernelDispatcher {
     uint32_t      num_kernels;
     uint16_t      active_kernel_mask;
     uint32_t      run_depth;
+    Handle        api_mutex; // Held by the API calls that use the queues, which have no locks of their own
 } SvtKernelDispatcher;
 
 void         svt_kernel_dispatcher_init(SvtKernelDispatcher* dispatcher);

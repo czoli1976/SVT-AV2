@@ -928,6 +928,9 @@ static void svt_enc_handle_dctor(Ptr p) {
     SVT_DELETE(enc_handle_ptr->picture_manager_context_ptr);
     SVT_DELETE(enc_handle_ptr->rate_control_context_ptr);
     SVT_DELETE(enc_handle_ptr->packetization_context_ptr);
+#if CONFIG_SINGLE_THREAD_KERNEL
+    SVT_DESTROY_MUTEX(enc_handle_ptr->kernel_dispatcher.api_mutex);
+#endif
 }
 
 /**********************************
@@ -1335,6 +1338,29 @@ static SvtErrorType attach_single_thread_dispatcher(EncHandle* enc_handle_ptr) {
 static bool enc_is_running(const SvtComponentType* svt_enc_component) {
     const EncHandle* enc_handle = svt_enc_component ? (const EncHandle*)svt_enc_component->p_component_private : NULL;
     return enc_handle && enc_handle->initialized && !enc_handle->deinitialized;
+}
+
+// With lp 1 the kernels run inside the API calls, so that calls from different threads must take turns. Returns the
+// mutex to unlock, NULL with worker threads.
+static Handle lock_api(const SvtComponentType* svt_enc_component) {
+    Handle mutex = NULL;
+#if CONFIG_SINGLE_THREAD_KERNEL
+    if (enc_is_running(svt_enc_component)) {
+        mutex = ((EncHandle*)svt_enc_component->p_component_private)->kernel_dispatcher.api_mutex;
+    }
+    if (mutex) {
+        svt_block_on_mutex(mutex);
+    }
+#else
+    (void)svt_enc_component;
+#endif
+    return mutex;
+}
+
+static void unlock_api(Handle mutex) {
+    if (mutex) {
+        svt_release_mutex(mutex);
+    }
 }
 
 SVT_API SvtErrorType svt_av2_enc_init(SvtComponentType* svt_enc_component) {
@@ -1912,6 +1938,7 @@ SVT_API SvtErrorType svt_av2_enc_init(SvtComponentType* svt_enc_component) {
 
 #if CONFIG_SINGLE_THREAD_KERNEL
     if (single_thread) {
+        SVT_CREATE_MUTEX(enc_handle_ptr->kernel_dispatcher.api_mutex);
         return_error = attach_single_thread_dispatcher(enc_handle_ptr);
         if (return_error != SVT_ErrorNone) {
             return return_error;
@@ -5158,7 +5185,7 @@ static bool temporal_unit_complete(uint64_t pictures_received, uint8_t num_views
 /**********************************
 * Empty This Buffer
 **********************************/
-SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
     if (!p_buffer) {
         return SVT_ErrorBadParameter;
     }
@@ -5340,6 +5367,13 @@ SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_componen
     return return_val;
 }
 
+SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+    const Handle       mutex  = lock_api(svt_enc_component);
+    const SvtErrorType status = send_picture(svt_enc_component, p_buffer);
+    unlock_api(mutex);
+    return status;
+}
+
 static void copy_output_recon_buffer(SvtBufferHeaderType* dst, SvtBufferHeaderType* src) {
     // copy output Bitstream fileds
     dst->size          = src->size;
@@ -5368,8 +5402,8 @@ static void copy_output_recon_buffer(SvtBufferHeaderType* dst, SvtBufferHeaderTy
 /**********************************
 * svt_av2_enc_get_packet sends out packet
 **********************************/
-SVT_API SvtErrorType svt_av2_enc_get_packet(SvtComponentType* svt_enc_component, SvtBufferHeaderType** p_buffer,
-                                            unsigned char pic_send_done) {
+static SvtErrorType get_packet(SvtComponentType* svt_enc_component, SvtBufferHeaderType** p_buffer,
+                               unsigned char pic_send_done) {
     if (!p_buffer) {
         return SVT_ErrorBadParameter;
     }
@@ -5435,13 +5469,31 @@ SVT_API SvtErrorType svt_av2_enc_get_packet(SvtComponentType* svt_enc_component,
     return return_error;
 }
 
+SVT_API SvtErrorType svt_av2_enc_get_packet(SvtComponentType* svt_enc_component, SvtBufferHeaderType** p_buffer,
+                                            unsigned char pic_send_done) {
+    const Handle       mutex  = lock_api(svt_enc_component);
+    const SvtErrorType status = get_packet(svt_enc_component, p_buffer, pic_send_done);
+    unlock_api(mutex);
+    return status;
+}
+
 SVT_API void svt_av2_enc_release_out_buffer(SvtBufferHeaderType** p_buffer) {
     if (p_buffer && *p_buffer && (*p_buffer)->wrapper_ptr) {
+        Handle mutex = NULL;
+#if CONFIG_SINGLE_THREAD_KERNEL
+        const SvtKernelDispatcher* dispatcher =
+            ((ObjectWrapper*)(*p_buffer)->wrapper_ptr)->system_resource_ptr->empty_queue->dispatcher;
+        mutex = dispatcher ? dispatcher->api_mutex : NULL;
+        if (mutex) {
+            svt_block_on_mutex(mutex);
+        }
+#endif
         if ((*p_buffer)->p_buffer) {
             SVT_FREE((*p_buffer)->p_buffer);
         }
         // Release out put buffer back into the pool
         svt_release_object((ObjectWrapper*)(*p_buffer)->wrapper_ptr);
+        unlock_api(mutex);
     }
     return;
 }
@@ -5449,7 +5501,7 @@ SVT_API void svt_av2_enc_release_out_buffer(SvtBufferHeaderType** p_buffer) {
 /**********************************
 * Fill This Buffer
 **********************************/
-SVT_API SvtErrorType svt_av2_get_recon(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+static SvtErrorType get_recon(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
     if (!p_buffer || !enc_is_running(svt_enc_component)) {
         return SVT_ErrorBadParameter;
     }
@@ -5494,6 +5546,13 @@ SVT_API SvtErrorType svt_av2_get_recon(SvtComponentType* svt_enc_component, SvtB
     }
 
     return return_error;
+}
+
+SVT_API SvtErrorType svt_av2_get_recon(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+    const Handle       mutex  = lock_api(svt_enc_component);
+    const SvtErrorType status = get_recon(svt_enc_component, p_buffer);
+    unlock_api(mutex);
+    return status;
 }
 
 /**********************************
