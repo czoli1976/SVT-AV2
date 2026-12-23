@@ -935,6 +935,8 @@ void inv_stxfm_sse4_1(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mo
                       const int size, const int bd);
 void inv_stxfm_avx2(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx, const int size,
                     const int bd);
+void inv_stxfm_neon(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx, const int size,
+                    const int bd);
 RTCD_EXTERN void (*inv_stxfm)(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx,
                               const int size, const int bd);
 
