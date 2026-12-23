@@ -47,6 +47,8 @@ void av2_highbd_iwht4x4_vert_add(const tran_low_t* input, uint16_t* dest, int st
 void av2_inverse_transform_block_lbd(const MACROBLOCKD* xd, const tran_low_t* dqcoeff, int plane, TX_TYPE tx_type,
                                      TX_SIZE tx_size, uint8_t* dst, int stride, int eob, int use_ddt,
                                      int reduced_tx_set);
+void inv_transform_1d_c(const int* src, int* dst, int shift, int line, int skip_line, int zero_line, const int coef_min,
+                        const int coef_max, const int tx_type_index, const int size_index);
 void av2_inv_txfm_add_lbd(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 void av2_inv_txfm_add_horz_lbd(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 void av2_inv_txfm_add_vert_lbd(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);

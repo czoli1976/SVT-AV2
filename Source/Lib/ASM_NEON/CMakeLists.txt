@@ -21,6 +21,7 @@ target_sources(
   PUBLIC av2_highbd_convolve8_neon.c
   PUBLIC av2_highbd_cwp_convolve_neon.c
   PUBLIC av2_hybrid_fwd_txfm_neon.c
+  PUBLIC av2_inv_txfm_lbd_neon.c
   PUBLIC av2_warp_affine_lbd_neon.c
   PUBLIC avm_encodetxb_neon.c
   PUBLIC avm_highbd_subtract_block_neon.c
@@ -35,6 +36,8 @@ target_sources(
   PUBLIC corner_match_neon.c
   PUBLIC dav1d_asm.S
   PUBLIC dav1d_util.S
+  PUBLIC dav2d_itx.S
+  PUBLIC dav2d_util.S
   PUBLIC encodetxb_neon.c
   PUBLIC hadamard_path_neon.c
   PUBLIC highbd_convolve_neon.c
