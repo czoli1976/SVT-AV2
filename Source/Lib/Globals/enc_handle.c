@@ -4115,7 +4115,7 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     if (scs->static_config.pass == ENC_SINGLE_PASS && scs->static_config.rtc) {
         if (scs->static_config.enc_mode < ENC_M7) {
             scs->static_config.enc_mode = ENC_M7;
-            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M13);
+            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M12);
         }
     }
     scs->static_config.tune                = config_struct->tune;
@@ -5063,7 +5063,10 @@ static SvtErrorType validate_on_the_fly_settings(SvtBufferHeaderType* input_ptr,
         }
         if (node->node_type == RES_CHANGE_EVENT) {
             SvtAv2InputPicDef* node_data = (SvtAv2InputPicDef*)node->data;
-            if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
+            if (scs->static_config.rtc) {
+                SVT_ERROR("Resolution change on the fly is not supported in RTC mode. Restart the encoder instead\n");
+                return SVT_ErrorBadParameter;
+            } else if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
                 SVT_ERROR("Resolution change on the fly not supported for non key frames\n");
                 return SVT_ErrorBadParameter;
             } else if ((node_data->input_luma_height > scs->max_initial_input_luma_height) ||
