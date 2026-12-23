@@ -24,6 +24,7 @@ target_sources(
   PUBLIC av2_smooth_pred_neon.c
   PUBLIC av2_intra_ibp_neon.c
   PUBLIC av2_quantize_neon.c
+  PUBLIC av2_intra_idif_neon.c
   PUBLIC av2_warp_affine_lbd_neon.c
   PUBLIC avm_encodetxb_neon.c
   PUBLIC avm_highbd_subtract_block_neon.c
