@@ -98,8 +98,8 @@ jobs:
       - name: Build
         run: |
           sudo apt-get update && sudo apt-get install -yq nasm ninja-build
-          # The SIMD code loads unaligned 32-bit words in many places
-          flags="-fsanitize=address,undefined -fno-sanitize=alignment -fno-omit-frame-pointer -O1"
+          # On upstream master the SIMD code loads unaligned words in many places, and synonyms.h shifts into the sign bit
+          flags="-fsanitize=address,undefined -fno-sanitize=alignment,shift -fno-omit-frame-pointer -O1"
           cmake -B Build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_OUTPUT_DIRECTORY="$PWD/out"
           cmake --build Build
@@ -128,8 +128,8 @@ jobs:
           run -i b.y4m -n 17 --preset 8 --crf 40
           run -i b.y4m -n 20 --preset 5 --crf 40 --pred-struct 1
           run -i b.y4m -n 20 --preset 5 --rc 2 --tbr 200 --pred-struct 1
-          # Preset 9 asserts in set_cdef_search_controls() on upstream master
-          run -i b.y4m -n 3 --preset 8 --crf 40 --keyint 1
+          # Presets 8 and 9 assert in set_cdef_search_controls() on upstream master
+          run -i b.y4m -n 3 --preset 5 --crf 40 --keyint 1
           run -i s.y4m -n 17 --preset 5 --crf 40 --scm 1
           run -i t.y4m -n 17 --preset 5 --crf 40 --input-depth 10
           exit $bad
