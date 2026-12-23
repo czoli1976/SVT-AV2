@@ -334,7 +334,7 @@ void av2_build_intra_predictors_high(
     TX_SIZE tx_size, int disable_edge_filter, int n_top_px, int n_topright_px,
     int n_left_px, int n_bottomleft_px, int plane, int is_sb_boundary,
     const int seq_ibp_flag,
-    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     uint8_t mrl_index);
 
 // Build Intra Predictors for mrl_index = 0
@@ -342,7 +342,7 @@ void av2_build_intra_predictors_high_default(const MACROBLOCKD* xd, const uint16
                                              int dst_stride, PREDICTION_MODE mode, int p_angle, int angle_delta,
                                              TX_SIZE tx_size, int disable_edge_filter, int n_top_px, int n_topright_px,
                                              int n_left_px, int n_bottomleft_px, int plane, int apply_ibp,
-                                             const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+                                             const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
                                              uint8_t mrl_index, uint16_t* top_neigh_array, uint16_t* left_neigh_array);
 
 #ifdef __cplusplus

@@ -1287,7 +1287,7 @@ static void filter_intra_edge_corner_high(uint16_t *p_above, uint16_t *p_left) {
 }
 
 void av2_highbd_ibp_dr_prediction_z1_c(
-    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     int mode_idx, uint16_t *dst, ptrdiff_t stride, uint16_t *second_pred,
     ptrdiff_t second_stride, int bw, int bh) {
   const int col_shift = bw >> (IBP_WEIGHT_SIZE_LOG2 + 1);
@@ -1297,7 +1297,7 @@ void av2_highbd_ibp_dr_prediction_z1_c(
     const int row_idx = r >> row_shift;
     for (c = 0; c < bw; ++c) {
       const int col_idx = c >> col_shift;
-      const uint8_t weight = weights[row_idx][col_idx][mode_idx];
+      const uint8_t weight = weights[mode_idx][row_idx][col_idx];
       dst[c] = ROUND_POWER_OF_TWO(
           dst[c] * weight + second_pred[c] * (IBP_WEIGHT_MAX - weight),
           IBP_WEIGHT_SHIFT);
@@ -1308,7 +1308,7 @@ void av2_highbd_ibp_dr_prediction_z1_c(
 }
 
 void av2_highbd_ibp_dr_prediction_z3_c(
-    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     int mode_idx, uint16_t *dst, ptrdiff_t stride, uint16_t *second_pred,
     ptrdiff_t second_stride, int bw, int bh) {
   const int col_shift = bw >> (IBP_WEIGHT_SIZE_LOG2 + 1);
@@ -1320,7 +1320,7 @@ void av2_highbd_ibp_dr_prediction_z3_c(
     uint16_t *tmp_second = second_pred + c;
     for (r = 0; r < bh; ++r) {
       const int row_idx = r >> row_shift;
-      const uint8_t weight = weights[col_idx][row_idx][mode_idx];
+      const uint8_t weight = weights[mode_idx][col_idx][row_idx];
       tmp_dst[0] = ROUND_POWER_OF_TWO(
           tmp_dst[0] * weight + tmp_second[0] * (IBP_WEIGHT_MAX - weight),
           IBP_WEIGHT_SHIFT);
@@ -1336,7 +1336,7 @@ void av2_build_intra_predictors_high(
     TX_SIZE tx_size, int disable_edge_filter, int n_top_px, int n_topright_px,
     int n_left_px, int n_bottomleft_px, int plane, int is_sb_boundary,
     const int seq_ibp_flag,
-    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     uint8_t mrl_index) {
   MB_MODE_INFO *const mbmi = xd->mi[0];
   int i;
@@ -1694,7 +1694,7 @@ void av2_build_intra_predictors_high_default(
     int dst_stride, PREDICTION_MODE mode, int p_angle, int angle_delta,
     TX_SIZE tx_size, int disable_edge_filter, int n_top_px, int n_topright_px,
     int n_left_px, int n_bottomleft_px, int plane, int apply_ibp,
-    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     uint8_t mrl_index, uint16_t *top_neigh_array, uint16_t *left_neigh_array) {
   (void)mrl_index;
   UNUSED(angle_delta);
@@ -2056,8 +2056,8 @@ static void filter_intra_edge_corner_lbd(uint8_t *p_above, uint8_t *p_left) {
   p_left[-1] = s;
 }
 
-static void ibp_dr_prediction_z1_lbd(
-    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+void ibp_dr_prediction_z1_lbd_c(
+    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred,
     ptrdiff_t second_stride, int bw, int bh) {
   const int col_shift = bw >> (IBP_WEIGHT_SIZE_LOG2 + 1);
@@ -2067,7 +2067,7 @@ static void ibp_dr_prediction_z1_lbd(
     const int row_idx = r >> row_shift;
     for (c = 0; c < bw; ++c) {
       const int col_idx = c >> col_shift;
-      const uint8_t weight = weights[row_idx][col_idx][mode_idx];
+      const uint8_t weight = weights[mode_idx][row_idx][col_idx];
       dst[c] = ROUND_POWER_OF_TWO(
           dst[c] * weight + second_pred[c] * (IBP_WEIGHT_MAX - weight),
           IBP_WEIGHT_SHIFT);
@@ -2077,8 +2077,8 @@ static void ibp_dr_prediction_z1_lbd(
   }
 }
 
-static void ibp_dr_prediction_z3_lbd(
-    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+void ibp_dr_prediction_z3_lbd_c(
+    const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred,
     ptrdiff_t second_stride, int bw, int bh) {
   const int col_shift = bw >> (IBP_WEIGHT_SIZE_LOG2 + 1);
@@ -2090,7 +2090,7 @@ static void ibp_dr_prediction_z3_lbd(
     uint8_t *tmp_second = second_pred + c;
     for (r = 0; r < bh; ++r) {
       const int row_idx = r >> row_shift;
-      const uint8_t weight = weights[col_idx][row_idx][mode_idx];
+      const uint8_t weight = weights[mode_idx][col_idx][row_idx];
       tmp_dst[0] = ROUND_POWER_OF_TWO(
           tmp_dst[0] * weight + tmp_second[0] * (IBP_WEIGHT_MAX - weight),
           IBP_WEIGHT_SHIFT);
@@ -2377,7 +2377,7 @@ static void av2_build_intra_predictors_lbd_default(
     int dst_stride, PREDICTION_MODE mode, int p_angle, int angle_delta,
     TX_SIZE tx_size, int disable_edge_filter, int n_top_px, int n_topright_px,
     int n_left_px, int n_bottomleft_px, int plane, int apply_ibp,
-    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90],
+    const IbpWeightsType ibp_weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE],
     uint8_t *top_neigh_array, uint8_t *left_neigh_array) {
   MB_MODE_INFO *const mbmi = xd->mi[0];
   int i;
