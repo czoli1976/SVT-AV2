@@ -2321,7 +2321,9 @@ static CONV_BUF_TYPE *get_comp_half(CompHalfCache *cache, const uint8_t *src, in
     conv.dst            = cache->buf[i];
     conv.dst_stride     = w;
     const InterpFilterParams *filters[2] = {params->interp_filter_params[0], params->interp_filter_params[1]};
-    inter_predictor_lbd(src, src_stride, NULL, 0, subpel_params, w, h, &conv, filters);
+    // Without averaging, the result goes to conv.dst. The picture output is not written, but the kernels add offsets to
+    // it, so it cannot be NULL
+    inter_predictor_lbd(src, src_stride, (uint8_t *)conv.dst, 0, subpel_params, w, h, &conv, filters);
     cache->key[i].src        = src;
     cache->key[i].src_stride = src_stride;
     cache->key[i].subpel_x   = subpel_params->subpel_x;
