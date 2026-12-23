@@ -1,0 +1,132 @@
+# Tests of this fork, on GitHub's free runners. Upstream's own workflows need its self-hosted runners.
+name: Fork CI
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.name }}, ${{ matrix.type }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [x86-64 Linux, Arm Linux]
+        type: [Release, Debug]
+        include:
+          - { name: x86-64 Linux, os: ubuntu-24.04 }
+          - { name: Arm Linux, os: ubuntu-24.04-arm }
+          - { name: Arm macOS, os: macos-15, type: Release }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update && sudo apt-get install -yq nasm ninja-build
+          else
+            command -v ninja || brew install ninja
+          fi
+      - name: Build
+        run: |
+          cmake -B Build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DBUILD_TESTING=ON -DCMAKE_OUTPUT_DIRECTORY="$PWD/out"
+          cmake --build Build 2>&1 | tee build.log
+          echo "${{ matrix.name }}, ${{ matrix.type }}: $(grep -c 'warning:' build.log || true) warnings" >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Single-thread tests
+        if: ${{ !cancelled() }}
+        run: python3 .github/fork/run_tests.py out/SvtAv2SingleThreadTests .github/fork/known-failures.txt
+      - name: API tests
+        if: ${{ !cancelled() }}
+        run: python3 .github/fork/run_tests.py out/SvtAv2ApiTests .github/fork/known-failures.txt
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: python3 .github/fork/run_tests.py out/SvtAv2UnitTests .github/fork/known-failures.txt
+
+  streams:
+    name: Same streams as master (${{ matrix.name }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86-64 Linux, os: ubuntu-24.04 }
+          - { name: Arm Linux, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Build master and the PR
+        run: |
+          sudo apt-get update && sudo apt-get install -yq nasm ninja-build
+          git worktree add ../base HEAD^1
+          for tree in ../base .; do
+            cmake -S $tree -B $tree/Build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OUTPUT_DIRECTORY="$(realpath $tree)/out"
+            cmake --build $tree/Build
+          done
+      - name: Compare
+        run: python3 .github/fork/compare_streams.py ../base/out/svtav2 out/svtav2
+
+  sanitizers:
+    name: Address and undefined-behaviour sanitizers (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86-64 Linux, os: ubuntu-24.04 }
+          - { name: Arm Linux, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          sudo apt-get update && sudo apt-get install -yq nasm ninja-build
+          flags="-fsanitize=address,undefined -fno-omit-frame-pointer -O1"
+          cmake -B Build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_OUTPUT_DIRECTORY="$PWD/out"
+          cmake --build Build
+      - name: Encode
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: |
+          cc -O2 .github/fork/clip.c -o clip -lm
+          ./clip b.y4m 320 180 20 8 0 && ./clip t.y4m 320 180 20 10 0 && ./clip s.y4m 320 180 20 8 1
+          run() {
+            echo "::group::$*"
+            ./out/svtav2 "$@" -b out.ivf --progress 0 2>&1 | tee run.log
+            echo "::endgroup::"
+            if grep -qE 'runtime error|ERROR: (Address|Leak)Sanitizer' run.log || [ ! -s out.ivf ]; then
+              echo "- **report: $***" >> "$GITHUB_STEP_SUMMARY"; bad=1
+            else
+              echo "- clean: $*" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            rm -f out.ivf
+          }
+          bad=0
+          run -i b.y4m -n 9 --preset 3 --crf 40
+          run -i b.y4m -n 17 --preset 5 --crf 40
+          run -i b.y4m -n 17 --preset 8 --crf 40
+          run -i b.y4m -n 20 --preset 5 --crf 40 --pred-struct 1
+          run -i b.y4m -n 20 --preset 5 --rc 2 --tbr 200 --pred-struct 1
+          run -i b.y4m -n 3 --preset 9 --crf 40 --keyint 1
+          run -i s.y4m -n 17 --preset 5 --crf 40 --scm 1
+          run -i t.y4m -n 17 --preset 5 --crf 40 --input-depth 10
+          exit $bad
+        shell: bash
