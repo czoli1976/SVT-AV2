@@ -917,13 +917,19 @@ SvtErrorType svt_av2_verify_settings(SequenceControlSet* scs) {
         }
     }
 
+    if (config->rtc) {
+        if (config->pred_structure != LOW_DELAY || config->pass != ENC_SINGLE_PASS ||
+            config->rate_control_mode != SVT_AV2_RC_MODE_CBR || config->encoder_bit_depth != 8 ||
+            config->encoder_color_format != SVT_YUV420 || config->num_views != 1) {
+            SVT_ERROR("RTC requires low delay, single pass, CBR, 8-bit 4:2:0 and one view\n");
+            return_error = SVT_ErrorBadParameter;
+        } else {
+            SVT_WARN("RTC mode is experimental in SVT-AV2\n");
+        }
+    }
     /* Features that are not supported yet: they crash or produce streams that the AV2 reference decoder rejects or
      * decodes differently from the encoder reconstruction. Remove an entry once the feature passes
      * test/param_check. */
-    if (config->rtc) {
-        SVT_ERROR("Real-time mode (rtc) is not supported yet in SVT-AV2\n");
-        return_error = SVT_ErrorBadParameter;
-    }
     if (config->aq_mode == 1) {
         SVT_ERROR("AQ mode 1 (segmentation based) is not supported yet in SVT-AV2, use 0 or 2\n");
         return_error = SVT_ErrorBadParameter;
