@@ -2575,6 +2575,10 @@ static void tf_ld_controls(SequenceControlSet* scs, uint8_t tf_level) {
     scs->tf_params_per_type[0].enable_8x8_pred = 0;
     scs->tf_params_per_type[1].enable_8x8_pred = 0;
     scs->tf_params_per_type[2].enable_8x8_pred = 0;
+    // LD TF runs no ME, so tf_get_block() must not read ME results
+    for (int i = 0; i < 3; i++) {
+        scs->tf_params_per_type[i].use_pred_64x64_only_th = (uint8_t)~0;
+    }
 }
 
 void tf_controls(SequenceControlSet* scs, uint8_t tf_level) {
