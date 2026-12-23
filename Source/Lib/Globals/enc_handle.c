@@ -2575,6 +2575,10 @@ static void tf_ld_controls(SequenceControlSet* scs, uint8_t tf_level) {
     scs->tf_params_per_type[0].enable_8x8_pred = 0;
     scs->tf_params_per_type[1].enable_8x8_pred = 0;
     scs->tf_params_per_type[2].enable_8x8_pred = 0;
+    // LD TF runs no ME, so tf_get_block() must not read ME results
+    for (int i = 0; i < 3; i++) {
+        scs->tf_params_per_type[i].use_pred_64x64_only_th = (uint8_t)~0;
+    }
 }
 
 void tf_controls(SequenceControlSet* scs, uint8_t tf_level) {
@@ -4111,7 +4115,7 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     if (scs->static_config.pass == ENC_SINGLE_PASS && scs->static_config.rtc) {
         if (scs->static_config.enc_mode < ENC_M7) {
             scs->static_config.enc_mode = ENC_M7;
-            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M13);
+            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M12);
         }
     }
     scs->static_config.tune                = config_struct->tune;
@@ -5059,7 +5063,10 @@ static SvtErrorType validate_on_the_fly_settings(SvtBufferHeaderType* input_ptr,
         }
         if (node->node_type == RES_CHANGE_EVENT) {
             SvtAv2InputPicDef* node_data = (SvtAv2InputPicDef*)node->data;
-            if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
+            if (scs->static_config.rtc) {
+                SVT_ERROR("Resolution change on the fly is not supported in RTC mode. Restart the encoder instead\n");
+                return SVT_ErrorBadParameter;
+            } else if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
                 SVT_ERROR("Resolution change on the fly not supported for non key frames\n");
                 return SVT_ErrorBadParameter;
             } else if ((node_data->input_luma_height > scs->max_initial_input_luma_height) ||
