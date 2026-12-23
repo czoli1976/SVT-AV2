@@ -944,6 +944,7 @@ RTCD_EXTERN void (*inv_txfm)(const tran_low_t* input, uint16_t* dest, int stride
 
 void inv_txfm_lbd_c(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 void inv_txfm_lbd_avx2(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
+void inv_txfm_lbd_neon(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 RTCD_EXTERN void (*inv_txfm_lbd)(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 
 void av2_convolve_symmetric_highbd_c(const uint16_t* dgd, int stride, const NonsepFilterConfig* filter_config,

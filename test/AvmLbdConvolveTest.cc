@@ -2279,6 +2279,13 @@ INSTANTIATE_TEST_SUITE_P(C, AvmLbdInvTxfmTest,
                              (uint64_t)0, inv_txfm_lbd_c,
                              av2_lossless_inv_idtx_add_lbd_c, inv_txfm_c)));
 
+#ifdef ARCH_AARCH64
+INSTANTIATE_TEST_SUITE_P(NEON, AvmLbdInvTxfmTest,
+                         ::testing::Values(std::make_tuple(
+                             (uint64_t)SVT_CPU_FLAGS_NEON, inv_txfm_lbd_neon,
+                             av2_lossless_inv_idtx_add_lbd_c, inv_txfm_c)));
+#endif  // ARCH_AARCH64
+
 #ifdef ARCH_X86_64
 INSTANTIATE_TEST_SUITE_P(AVX2, AvmLbdInvTxfmTest,
                          ::testing::Values(std::make_tuple(
