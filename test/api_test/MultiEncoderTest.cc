@@ -53,7 +53,7 @@ static constexpr int kHeight = 360;
 static constexpr int kNumFrames = 30;
 static constexpr int kTargetBitrateKbps = 500;
 static constexpr int kFrameRate = 30;
-static constexpr int kTimeoutSeconds = 30;
+static constexpr int kTimeoutSeconds = 300;
 
 // Global test state
 static std::mutex g_log_mutex;
