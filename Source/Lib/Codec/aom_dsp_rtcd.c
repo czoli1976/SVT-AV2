@@ -700,7 +700,7 @@ void svt_aom_setup_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_find_best_path, av2_find_best_path_c);
     // @Madhu Currently SIMD is supported only for highbd quant_b abd quant_fp functions.
     // SIMD needs to be supported for quant_b and quant_fp functions.
-    SET_ONLY_C(av2_highbd_quantize_fp, av2_highbd_quantize_fp_c);
+    SET_NEON(av2_highbd_quantize_fp, av2_highbd_quantize_fp_c, av2_highbd_quantize_fp_neon);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_NEON(svt_aom_highbd_mse16x16, svt_aom_highbd_mse16x16_c, svt_aom_highbd_mse16x16_neon);
 #endif
