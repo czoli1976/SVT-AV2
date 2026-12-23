@@ -205,26 +205,34 @@ static uint64_t joint_strength_search(int* best_lev, int nb_strengths, uint64_t 
     return best_tot_mse;
 }
 
-/* Search for the set of luma+chroma strengths that minimizes mse. */
-static uint64_t joint_strength_search_dual(int* best_lev0, int* best_lev1, int nb_strengths,
-                                           uint64_t (**mse)[TOTAL_STRENGTHS], int         sb_count,
+/* Search for the set of luma+chroma strengths that minimizes mse.
+   greedy_lev0 and greedy_lev1 keep the greedy choices from one call to the next: call it with nb_strengths = 1, 2, 3... */
+static uint64_t joint_strength_search_dual(int* best_lev0, int* best_lev1, int* greedy_lev0, int* greedy_lev1,
+                                           int nb_strengths, uint64_t (**mse)[TOTAL_STRENGTHS], int sb_count,
                                            const int (*cand)[TOTAL_STRENGTHS], const int* ncand) {
-    uint64_t best_tot_mse;
-    int      i;
-    best_tot_mse = (uint64_t)1 << 63;
-    /* Greedy search: add one strength options at a time. */
-    for (i = 0; i < nb_strengths; i++) {
-        best_tot_mse = search_one_dual(best_lev0, best_lev1, i, mse, sb_count, cand, ncand);
-    }
+    /* Greedy search: add one strength options at a time. The first nb_strengths - 1 are those of the previous call. */
+    uint64_t best_tot_mse = search_one_dual(greedy_lev0, greedy_lev1, nb_strengths - 1, mse, sb_count, cand, ncand);
+    memcpy(best_lev0, greedy_lev0, nb_strengths * sizeof(*best_lev0));
+    memcpy(best_lev1, greedy_lev1, nb_strengths * sizeof(*best_lev1));
     /* Trying to refine the greedy search by reconsidering each
      already-selected option. */
-    for (i = 0; i < 4 * nb_strengths; i++) {
-        int j;
-        for (j = 0; j < nb_strengths - 1; j++) {
+    const int iterations = 4 * nb_strengths;
+    int       unchanged  = 0;
+    for (int i = 0; i < iterations; i++) {
+        const int first0 = best_lev0[0];
+        const int first1 = best_lev1[0];
+        for (int j = 0; j < nb_strengths - 1; j++) {
             best_lev0[j] = best_lev0[j + 1];
             best_lev1[j] = best_lev1[j + 1];
         }
+        if (unchanged == nb_strengths) {
+            /* Every option was reconsidered and kept: the remaining iterations only rotate the list. */
+            best_lev0[nb_strengths - 1] = first0;
+            best_lev1[nb_strengths - 1] = first1;
+            continue;
+        }
         best_tot_mse = search_one_dual(best_lev0, best_lev1, nb_strengths - 1, mse, sb_count, cand, ncand);
+        unchanged = best_lev0[nb_strengths - 1] == first0 && best_lev1[nb_strengths - 1] == first1 ? unchanged + 1 : 0;
     }
     return best_tot_mse;
 }
@@ -272,6 +280,24 @@ static uint64_t compute_cdef_dist_highbd(void* dst, int dstride, uint16_t* src, 
                                         src_stride,
                                         width,
                                         height);
+    }
+    return sum >> 2 * coeff_shift;
+}
+
+/* Same as compute_cdef_dist_highbd() for the unfiltered blocks: read them from the filter input, without a copy. */
+static uint64_t compute_unfiltered_dist_highbd(uint16_t* ref, int ref_stride, uint16_t* in, cdef_list* dlist,
+                                               int cdef_count, BLOCK_SIZE bsize, int coeff_shift, int row, int col) {
+    uint64_t  sum         = 0;
+    uint16_t* ref_buff    = &ref[row * ref_stride + col];
+    const int width       = block_size_wide[bsize];
+    const int height      = block_size_high[bsize];
+    const int width_log2  = MI_SIZE_LOG2 + mi_size_wide_log2[bsize];
+    const int height_log2 = MI_SIZE_LOG2 + mi_size_high_log2[bsize];
+    for (int bi = 0; bi < cdef_count; bi++) {
+        const int y = dlist[bi].by << height_log2;
+        const int x = dlist[bi].bx << width_log2;
+        sum += avm_mse_wxh_16bit_highbd(
+            &ref_buff[y * ref_stride + x], ref_stride, &in[y * CDEF_BSTRIDE + x], CDEF_BSTRIDE, width, height);
     }
     return sum >> 2 * coeff_shift;
 }
@@ -560,31 +586,37 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
                     }
                     int pri_strength, sec_strength;
                     get_cdef_filter_strengths(pick_method, &pri_strength, &sec_strength, gi);
-                    av2_cdef_filter_fb(NULL,
-                                       tmp_dst,
-                                       CDEF_BSTRIDE,
-                                       in,
-                                       xdec[pli],
-                                       ydec[pli],
-                                       dir,
-                                       &dirinit,
-                                       var,
-                                       pli,
-                                       dlist,
-                                       cdef_count,
-                                       pri_strength,
-                                       sec_strength + (sec_strength == 3),
-                                       damping,
-                                       coeff_shift);
-                    const uint64_t curr_mse = compute_cdef_dist_fn(ref_buffer[pli],
-                                                                   ref_stride[pli],
-                                                                   tmp_dst,
-                                                                   dlist,
-                                                                   cdef_count,
-                                                                   bsize[pli],
-                                                                   coeff_shift,
-                                                                   row,
-                                                                   col);
+                    uint64_t curr_mse;
+                    if (pri_strength == 0 && sec_strength == 0) {
+                        curr_mse = compute_unfiltered_dist_highbd(
+                            ref_buffer[pli], ref_stride[pli], in, dlist, cdef_count, bsize[pli], coeff_shift, row, col);
+                    } else {
+                        av2_cdef_filter_fb(NULL,
+                                           tmp_dst,
+                                           CDEF_BSTRIDE,
+                                           in,
+                                           xdec[pli],
+                                           ydec[pli],
+                                           dir,
+                                           &dirinit,
+                                           var,
+                                           pli,
+                                           dlist,
+                                           cdef_count,
+                                           pri_strength,
+                                           sec_strength + (sec_strength == 3),
+                                           damping,
+                                           coeff_shift);
+                        curr_mse = compute_cdef_dist_fn(ref_buffer[pli],
+                                                        ref_stride[pli],
+                                                        tmp_dst,
+                                                        dlist,
+                                                        cdef_count,
+                                                        bsize[pli],
+                                                        coeff_shift,
+                                                        row,
+                                                        col);
+                    }
                     // Store per-strength MSE by absolute fb index; the unfiltered (gi==0)
                     // value is accumulated later, when the searched blocks are compacted.
                     if (pli < 2) {
@@ -668,13 +700,22 @@ void av2_cdef_finish(AV2_COMMON* cm, CDEF_PICK_METHOD pick_method, int rdmult, C
     uint64_t        best_rd          = UINT64_MAX;
     CdefInfo* const cdef_info        = &cm->cdef_info;
     int             best_cdef_on     = 0;
+    int             greedy_lev0[CDEF_MAX_STRENGTHS];
+    int             greedy_lev1[CDEF_MAX_STRENGTHS];
     for (int nb_strengths = 1; nb_strengths <= 8; nb_strengths++) {
         int      best_lev0[CDEF_MAX_STRENGTHS];
         int      best_lev1[CDEF_MAX_STRENGTHS] = {0};
         uint64_t tot_mse;
         if (num_planes > 1) {
-            tot_mse = joint_strength_search_dual(
-                best_lev0, best_lev1, nb_strengths, mse, sb_count, (const int (*)[TOTAL_STRENGTHS])cand, ncand);
+            tot_mse = joint_strength_search_dual(best_lev0,
+                                                 best_lev1,
+                                                 greedy_lev0,
+                                                 greedy_lev1,
+                                                 nb_strengths,
+                                                 mse,
+                                                 sb_count,
+                                                 (const int (*)[TOTAL_STRENGTHS])cand,
+                                                 ncand);
         } else {
             tot_mse = joint_strength_search(best_lev0, nb_strengths, mse[0], sb_count, pick_method, cand[0], ncand[0]);
         }
