@@ -42,8 +42,8 @@ constexpr uint32_t kHeight = 240;
 // regression actually deadlocks.
 constexpr uint32_t kNumFrames = 64;
 constexpr uint32_t kRejectFrame = 16;
-// Only a genuine deadlock reaches this.
-constexpr int kWatchdogSec = 15;
+// Only a genuine deadlock reaches this: a Debug build can need 40 s or more.
+constexpr int kWatchdogSec = 300;
 // Above the AV2 ceiling, svt_av2_get_max_config_qindex().
 constexpr uint32_t kOutOfRangeQIndex = 300;
 
