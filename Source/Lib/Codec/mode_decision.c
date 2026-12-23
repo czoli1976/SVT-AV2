@@ -6779,11 +6779,12 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
         int32_t* dst_u = (int32_t*)ctx->blk_ptr->coeff_tmp->u_buffer;
         int32_t* dst_v = (int32_t*)ctx->blk_ptr->coeff_tmp->v_buffer;
 
-        // The coefficients of a plane are read back only for the transform blocks with a non-zero eob
-        if (plane_has_eob(blk_ptr->eob_per_tx[AVM_PLANE_Y])) {
+        // Coefficients are read back only after PD_PASS_0, for the transform blocks with a non-zero eob
+        const bool keep_coeffs = ctx->pd_pass != PD_PASS_0;
+        if (keep_coeffs && plane_has_eob(blk_ptr->eob_per_tx[AVM_PLANE_Y])) {
             svt_memcpy(dst_y, src_y, y_area * sizeof(int32_t));
         }
-        if (ctx->has_uv && uv_area) {
+        if (keep_coeffs && ctx->has_uv && uv_area) {
             if (plane_has_eob(blk_ptr->eob_per_tx[AVM_PLANE_U])) {
                 svt_memcpy(dst_u, src_u, uv_area * sizeof(int32_t));
             }

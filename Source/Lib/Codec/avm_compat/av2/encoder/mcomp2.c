@@ -4614,6 +4614,9 @@ static int upsampled_pref_error_lbd(MACROBLOCKD *xd, const AV2_COMMON *cm, const
                                         subpel_search_type,
                                         is_scaled_ref);
         }
+    } else if (!subpel_x_q3 && !subpel_y_q3) {
+        // Full-pel: the prediction is the reference block itself
+        return vfp->vf(ref, ref_stride, src, src_stride, sse);
     } else {
         avm_upsampled_pred(xd,
                            cm,
