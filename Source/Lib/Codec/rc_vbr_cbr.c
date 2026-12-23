@@ -1612,6 +1612,199 @@ void svt_av2_rc_postencode_update(PictureParentControlSet* ppcs) {
     }
 }
 
+// CBR of the RTC mode. Tracks the queue in front of a link of the target bitrate, with one rate model per frame class.
+
+// Bits as a function of the quantizer: bits ~ 1 / q^RTC_RATE_EXPONENT
+#define RTC_RATE_EXPONENT 1.5
+// The q-index step that doubles the quantizer
+#define RTC_QINDEX_PER_OCTAVE 24
+// Frames over which the queue is brought back to empty
+#define RTC_RECOVERY_FRAMES 8
+// Largest decrease of the q-index between two frames of a class
+#define RTC_MAX_QINDEX_DECREASE 24
+// Unused budget that later frames can spend, in frame budgets
+#define RTC_MAX_CREDIT_FRAMES 4
+// Rate of the first key frame: bits per pixel at a q-index
+#define RTC_FIRST_KEY_BPP 0.25
+#define RTC_FIRST_KEY_QINDEX 135
+
+// Share of the frame budget of each temporal layer. The shares of a mini-GOP average to 1.
+static const double rtc_layer_weight[3][3] = {{1.0}, {1.4, 0.6}, {2.6, 0.6, 0.4}};
+// Least q-index increase from the reference frames to a frame of each temporal layer
+static const int rtc_layer_qindex_step[3] = {0, 16, 28};
+
+static int rtc_layer_levels(const PictureParentControlSet* ppcs) {
+    return ppcs->scs->use_flat_ipp ? 0 : AOMMIN(ppcs->hierarchical_levels, 2);
+}
+
+// With a flat prediction structure all the frames are alike, whatever their temporal_layer_index
+static int rtc_layer(const PictureParentControlSet* ppcs) {
+    return AOMMIN(ppcs->temporal_layer_index, rtc_layer_levels(ppcs));
+}
+
+static int rtc_frame_class(const PictureParentControlSet* ppcs) {
+    return SV1_frame_is_intra_only(ppcs) ? 0 : 1 + rtc_layer(ppcs);
+}
+
+static double rtc_rate_quantizer(int qindex, SvtBitDepth bit_depth) {
+    return pow(svt_av2_convert_qindex_to_q(qindex, bit_depth), RTC_RATE_EXPONENT);
+}
+
+// How much harder the frame is to predict than the last one of its class
+static double rtc_motion_ratio(const RATE_CONTROL* rc, int frame_class) {
+    const double last = rc->rtc.motion[frame_class];
+    return frame_class == 0 || last <= 0 ? 1.0 : fclamp((rc->cur_avg_base_me_dist + 1.0) / last, 0.5, 4.0);
+}
+
+static void rtc_update_config(PictureControlSet* pcs, SequenceControlSet* scs) {
+    PictureParentControlSet* ppcs = pcs->ppcs;
+    RATE_CONTROL*            rc   = &scs->enc_ctx->rc;
+    RtcRateControl*          rtc  = &rc->rtc;
+
+    if (pcs->picture_number == 0) {
+        set_rc_buffer_sizes(scs);
+        svt_av2_rc_init(scs);
+        memset(rtc, 0, sizeof(*rtc));
+        rtc->width  = ppcs->av1_cm->frm_size.frame_width;
+        rtc->height = ppcs->av1_cm->frm_size.frame_height;
+    } else if (ppcs->seq_param_changed) {
+        const int last_budget = rc->avg_frame_bandwidth;
+        set_rc_buffer_sizes(scs);
+        svt_av2_new_framerate(
+            scs, (double)scs->static_config.frame_rate_numerator / scs->static_config.frame_rate_denominator);
+        if (rc->avg_frame_bandwidth > last_budget && last_budget > 0) {
+            // Let the q-index go down at once by what the new bitrate or frame rate allows
+            const int step = (int)(RTC_QINDEX_PER_OCTAVE * log2((double)rc->avg_frame_bandwidth / last_budget) /
+                                   RTC_RATE_EXPONENT);
+            for (int i = 0; i < RTC_RC_CLASSES; i++) {
+                rtc->last_qindex[i] = AOMMAX(rtc->last_qindex[i] - step, 0);
+            }
+        }
+    }
+}
+
+static int64_t rtc_frame_target(PictureParentControlSet* ppcs) {
+    SequenceControlSet*   scs    = ppcs->scs;
+    const RATE_CONTROL*   rc     = &scs->enc_ctx->rc;
+    const RateControlCfg* rc_cfg = &scs->enc_ctx->rc_cfg;
+    const double          budget = AOMMAX(rc->avg_frame_bandwidth, 1);
+    const double          queue  = (double)rc->rtc.queue_bits;
+    // Largest queue once the frame is in it
+    const double max_queue = AOMMAX((double)(rc->maximum_buffer_size - rc->optimal_buffer_level), 4 * budget);
+    double       target;
+    double       min_target;
+    int          max_pct;
+    if (rtc_frame_class(ppcs) == 0) {
+        // The frames up to the next key frame pay for the key frame
+        const int    period = scs->static_config.intra_period_length + 1;
+        const double frames = period <= 0 ? 8.0 : fclamp(period / 6.0, 3.0, 8.0);
+        target              = frames * budget;
+        min_target          = 2 * budget;
+        max_pct             = rc_cfg->max_intra_bitrate_pct;
+    } else {
+        target = fclamp(budget - queue / RTC_RECOVERY_FRAMES, 0.35 * budget, 1.6 * budget) *
+            rtc_layer_weight[rtc_layer_levels(ppcs)][rtc_layer(ppcs)];
+        min_target = budget / 16;
+        max_pct    = rc_cfg->max_inter_bitrate_pct;
+    }
+    target = AOMMIN(target, max_queue + budget - queue);
+    target = AOMMAX(target, min_target);
+    if (max_pct) {
+        target = AOMMIN(target, budget * max_pct / 100);
+    }
+    return (int64_t)AOMMAX(target, FRAME_OVERHEAD_BITS);
+}
+
+void svt_av2_rc_calc_qindex_rtc(PictureControlSet* pcs, SequenceControlSet* scs) {
+    PictureParentControlSet* ppcs = pcs->ppcs;
+    RATE_CONTROL*            rc   = &scs->enc_ctx->rc;
+    RtcRateControl*          rtc  = &rc->rtc;
+    rtc_update_config(pcs, scs);
+
+    const int         frame_class = rtc_frame_class(ppcs);
+    const SvtBitDepth bit_depth   = scs->static_config.encoder_bit_depth;
+    ppcs->this_frame_target = ppcs->base_frame_target = (int)AOMMIN(rtc_frame_target(ppcs), INT_MAX);
+
+    double complexity = rtc->complexity[frame_class];
+    if (frame_class == 0 && complexity <= 0) {
+        complexity = RTC_FIRST_KEY_BPP * rtc->width * rtc->height * rtc_rate_quantizer(RTC_FIRST_KEY_QINDEX, bit_depth);
+    }
+
+    int qindex;
+    if (complexity > 0) {
+        // The lowest q-index that meets the target
+        const double bits = complexity * rtc_motion_ratio(rc, frame_class);
+        int          low  = rc->best_quality;
+        int          high = rc->worst_quality;
+        while (low < high) {
+            const int mid = (low + high) >> 1;
+            if (bits / rtc_rate_quantizer(mid, bit_depth) > ppcs->this_frame_target) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        qindex = low;
+        if (frame_class > 0) {
+            qindex = AOMMAX(qindex, rtc->last_qindex[frame_class] - RTC_MAX_QINDEX_DECREASE);
+        }
+    } else {
+        // First frame of the layer
+        qindex = rtc->last_qindex[0] + 6;
+    }
+    if (frame_class > 0 && rtc_layer(ppcs) > 0) {
+        const int ref_qindex = find_min_ref_base_q_idx(pcs);
+        if (ref_qindex >= 0) {
+            qindex = AOMMAX(qindex, ref_qindex + rtc_layer_qindex_step[rtc_layer(ppcs)]);
+        }
+    }
+    qindex = clamp_qindex(scs, qindex);
+
+    ppcs->top_index                              = rc->worst_quality;
+    ppcs->bottom_index                           = rc->best_quality;
+    ppcs->frm_hdr.quantization_params.base_q_idx = (uint16_t)qindex;
+}
+
+void svt_av2_rc_postencode_update_rtc(PictureParentControlSet* ppcs) {
+    SequenceControlSet* scs         = ppcs->scs;
+    RATE_CONTROL*       rc          = &scs->enc_ctx->rc;
+    RtcRateControl*     rtc         = &rc->rtc;
+    const int           frame_class = rtc_frame_class(ppcs);
+    const int           qindex      = ppcs->frm_hdr.quantization_params.base_q_idx;
+    const FrameType     frame_type  = frame_class == 0 ? KEY_FRAME : INTER_FRAME;
+
+    ppcs->projected_frame_size = (int)ppcs->total_num_bits;
+
+    // Rate model: follow an increase of the rate a little faster than a decrease
+    const double observed = AOMMAX(ppcs->projected_frame_size, 1) *
+        rtc_rate_quantizer(qindex, scs->static_config.encoder_bit_depth);
+    const double expected         = rtc->complexity[frame_class] * rtc_motion_ratio(rc, frame_class);
+    rtc->complexity[frame_class]  = expected > 0 ? expected * pow(observed / expected, observed > expected ? 0.6 : 0.5)
+                                                 : observed;
+    rtc->motion[frame_class]      = frame_class == 0 ? 0 : rc->cur_avg_base_me_dist + 1.0;
+    rtc->last_qindex[frame_class] = qindex;
+
+    rtc->queue_bits += ppcs->projected_frame_size - (ppcs->frm_hdr.showable_frame ? rc->avg_frame_bandwidth : 0);
+    rtc->queue_bits = AOMMAX(rtc->queue_bits, -(int64_t)RTC_MAX_CREDIT_FRAMES * rc->avg_frame_bandwidth);
+
+    // State that the rest of the encoder reads
+    rc->bits_off_target = rc->buffer_level = AOMMIN(rc->optimal_buffer_level - rtc->queue_bits,
+                                                    rc->maximum_buffer_size);
+    rc->avg_frame_qindex[frame_type]       = ROUND_POWER_OF_TWO(3 * rc->avg_frame_qindex[frame_type] + qindex, 2);
+    rc->last_q[frame_type]                 = (int32_t)svt_av2_convert_qindex_to_q(qindex, scs->encoder_bit_depth);
+    rc->prev_avg_frame_bandwidth           = rc->avg_frame_bandwidth;
+    rc->total_actual_bits += ppcs->projected_frame_size;
+    rc->total_target_bits += ppcs->frm_hdr.showable_frame ? rc->avg_frame_bandwidth : 0;
+    if (frame_class == 0) {
+        rc->frames_since_key = 0;
+        rc->frames_to_key    = scs->static_config.intra_period_length + 1;
+        // Do not code the quantization error of the key frame again
+        for (int i = 1; i < RTC_RC_CLASSES; i++) {
+            rtc->last_qindex[i] = AOMMAX(rtc->last_qindex[i], qindex + 4 * (i - 1) + RTC_MAX_QINDEX_DECREASE);
+        }
+    }
+}
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // Recode operation
