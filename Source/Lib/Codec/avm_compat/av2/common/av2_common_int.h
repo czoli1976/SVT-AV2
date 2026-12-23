@@ -3040,8 +3040,8 @@ typedef struct AV2Common {
   /*!
    * Weights for IBP of directional modes.
    */
-  IbpWeightsType ibp_directional_weights[IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE]
-                                        [DIR_MODES_0_90];
+  IbpWeightsType ibp_directional_weights[DIR_MODES_0_90][IBP_WEIGHT_SIZE]
+                                        [IBP_WEIGHT_SIZE];
 
 #if TXCOEFF_TIMER
   int64_t cum_txcoeff_timer;
@@ -5647,7 +5647,7 @@ static const int16_t dr_intra_derivative[90] = {
 
 // Generate the weights per pixel position for IBP
 static void av2_dr_prediction_z1_info(
-    IbpWeightsType weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90], int dy,
+    IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int dy,
     int mode_idx) {
   int32_t r, c, y;
   for (r = 0; r < IBP_WEIGHT_SIZE; ++r) {
@@ -5658,7 +5658,7 @@ static void av2_dr_prediction_z1_info(
       const int16_t div = resolve_divisor_32(dist, &shift);
       shift -= DIV_LUT_BITS;
       int32_t weight0 = ROUND_POWER_OF_TWO(y * div, shift);
-      weights[r][c][mode_idx] = weight0;
+      weights[mode_idx][r][c] = (IbpWeightsType)weight0;
     }
   }
 }
@@ -5676,7 +5676,7 @@ static const int is_ibp_enabled[16] = { 0, 1, 0, 0, 1, 0, 1, 0,
 
 // Generate weights for IBP of one directional mode
 static INLINE void init_ibp_info_per_mode(
-    IbpWeightsType weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90], int mode,
+    IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int mode,
     int delta) {
   const int angle = mode_to_angle_map[mode] + delta * 3;
   const int mode_idx = angle_to_mode_index[angle];
@@ -5687,11 +5687,11 @@ static INLINE void init_ibp_info_per_mode(
 
 // Generate weights for IBP of directional modes
 static INLINE void init_ibp_info(
-    IbpWeightsType weights[][IBP_WEIGHT_SIZE][DIR_MODES_0_90]) {
+    IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE]) {
   for (int r = 0; r < IBP_WEIGHT_SIZE; ++r) {
     for (int c = 0; c < IBP_WEIGHT_SIZE; ++c) {
       for (int m = 0; m < DIR_MODES_0_90; ++m) {
-        weights[r][c][m] = IBP_WEIGHT_MAX;
+        weights[m][r][c] = IBP_WEIGHT_MAX;
       }
     }
   }

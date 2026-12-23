@@ -2952,6 +2952,20 @@ extern void svt_memcpy_intrin_sse (void  *dst_ptr, void  const *src_ptr, size_t 
 void svt_aom_hadamard_4x4_sse2(const int16_t *src_diff, ptrdiff_t src_stride, int32_t *coeff);
 #endif
 
+void ibp_dr_prediction_z1_lbd_c(const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred, ptrdiff_t second_stride, int bw, int bh);
+void ibp_dr_prediction_z3_lbd_c(const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred, ptrdiff_t second_stride, int bw, int bh);
+#if defined(ARCH_AARCH64)
+void ibp_dr_prediction_z1_lbd_neon(const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred, ptrdiff_t second_stride, int bw, int bh);
+void ibp_dr_prediction_z3_lbd_neon(const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred, ptrdiff_t second_stride, int bw, int bh);
+#endif
+RTCD_EXTERN void (*ibp_dr_prediction_z1_lbd)(const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred, ptrdiff_t second_stride, int bw, int bh);
+RTCD_EXTERN void (*ibp_dr_prediction_z3_lbd)(const IbpWeightsType weights[][IBP_WEIGHT_SIZE][IBP_WEIGHT_SIZE], int mode_idx, uint8_t *dst, ptrdiff_t stride, uint8_t *second_pred, ptrdiff_t second_stride, int bw, int bh);
+// Direct call when Neon is mandatory. An indirect call is a large fraction of an 8x8 blend.
+#if defined(ARCH_AARCH64) && CONFIG_ARM_NEON_IS_GUARANTEED && !defined(RTCD_C)
+#define ibp_dr_prediction_z1_lbd ibp_dr_prediction_z1_lbd_neon
+#define ibp_dr_prediction_z3_lbd ibp_dr_prediction_z3_lbd_neon
+#endif
+
 // `svt_memcpy` is NULL until svt_aom_setup_common_rtcd_internal() runs, so call
 // sites dispatch to `svt_memcpy_c` when the optimized pointer is not yet set.
 // Under NEON devirtualization `svt_memcpy` expands to a concrete function whose

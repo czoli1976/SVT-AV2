@@ -1410,6 +1410,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
              av2_wienerns_gather_features_1x16_avx2);
     SET_SSE2(avm_highbd_8_mse16x16, avm_highbd_8_mse16x16_c, avm_highbd_8_mse16x16_sse2);
     SET_SSE42(av2_tx_cache_hash, av2_tx_cache_hash_c, av2_tx_cache_hash_sse4_2);
+    SET_ONLY_C(ibp_dr_prediction_z1_lbd, ibp_dr_prediction_z1_lbd_c);
+    SET_ONLY_C(ibp_dr_prediction_z3_lbd, ibp_dr_prediction_z3_lbd_c);
     SET_AVX2(av2_fwd_cross_chroma_tx_block, av2_fwd_cross_chroma_tx_block_c, av2_fwd_cross_chroma_tx_block_avx2);
     SET_AVX2(av2_inv_cross_chroma_tx_block, av2_inv_cross_chroma_tx_block_c, av2_inv_cross_chroma_tx_block_avx2);
     SET_SSE2_AVX2(av2_highbd_block_error, av2_highbd_block_error_c, av2_highbd_block_error_sse2, av2_highbd_block_error_avx2);
@@ -2324,6 +2326,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_wienerns_gather_features_1x16, av2_wienerns_gather_features_1x16_c);
     SET_ONLY_C(avm_highbd_8_mse16x16, avm_highbd_8_mse16x16_c);
     SET_ONLY_C(av2_tx_cache_hash, av2_tx_cache_hash_c);
+    SET_NEON(ibp_dr_prediction_z1_lbd, ibp_dr_prediction_z1_lbd_c, ibp_dr_prediction_z1_lbd_neon);
+    SET_NEON(ibp_dr_prediction_z3_lbd, ibp_dr_prediction_z3_lbd_c, ibp_dr_prediction_z3_lbd_neon);
     SET_ONLY_C(av2_fwd_cross_chroma_tx_block, av2_fwd_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_inv_cross_chroma_tx_block, av2_inv_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_highbd_block_error, av2_highbd_block_error_c);
@@ -3231,6 +3235,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_wienerns_gather_features_1x16, av2_wienerns_gather_features_1x16_c);
     SET_ONLY_C(avm_highbd_8_mse16x16, avm_highbd_8_mse16x16_c);
     SET_ONLY_C(av2_tx_cache_hash, av2_tx_cache_hash_c);
+    SET_ONLY_C(ibp_dr_prediction_z1_lbd, ibp_dr_prediction_z1_lbd_c);
+    SET_ONLY_C(ibp_dr_prediction_z3_lbd, ibp_dr_prediction_z3_lbd_c);
     SET_ONLY_C(av2_fwd_cross_chroma_tx_block, av2_fwd_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_inv_cross_chroma_tx_block, av2_inv_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_highbd_block_error, av2_highbd_block_error_c);
