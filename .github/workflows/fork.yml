@@ -16,17 +16,16 @@ on:
 jobs:
   tests:
     name: Tests (${{ matrix.name }}, ${{ matrix.type }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.name == 'x86-64 Linux' && 'ubuntu-24.04' || matrix.name == 'Arm Linux' && 'ubuntu-24.04-arm' || 'macos-15' }}
     timeout-minutes: 340
     strategy:
       fail-fast: false
       matrix:
-        name: [x86-64 Linux, Arm Linux]
+        # GitHub has few free macOS machines: only for master
+        name: ${{ fromJSON(github.event_name == 'pull_request' && '["x86-64 Linux", "Arm Linux"]' || '["x86-64 Linux", "Arm Linux", "Arm macOS"]') }}
         type: [Release, Debug]
-        include:
-          - { name: x86-64 Linux, os: ubuntu-24.04 }
-          - { name: Arm Linux, os: ubuntu-24.04-arm }
-          - { name: Arm macOS, os: macos-15, type: Release }
+        exclude:
+          - { name: Arm macOS, type: Debug }
     steps:
       - uses: actions/checkout@v7.0.1
         with:
