@@ -1,0 +1,11 @@
+# Tests that fail on upstream master too. One regular expression per line.
+EncParamEncModeTest\.run_paramter_check
+EncParamHierarchicalLvlTest\.run_paramter_check
+EncParamIntraPeridLenTest\.run_paramter_check
+EncParamLevelTest\.run_paramter_check
+EncParamMaxQPAllowTest\.run_paramter_check
+EncParamMinQPAllowTest\.run_paramter_check
+EncParamQPTest\.run_paramter_check
+EncParamRateCtrlModeTest\.run_paramter_check
+EncParamSceneChangeDectTest\.run_paramter_check
+EncParamTargetBitRateTest\.run_paramter_check

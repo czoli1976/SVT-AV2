@@ -1,0 +1,31 @@
+# NAME CLIP FRAMES OPTIONS. Clips: a = 180p, b = 360p, c = 720p, t = 10-bit 180p, s = 360p screen content
+m0 a 4 --preset 0 --crf 40
+m2 a 6 --preset 2 --crf 35
+m3 a 9 --preset 3 --crf 40
+m4 a 17 --preset 4 --crf 40
+m5-crf20 b 17 --preset 5 --crf 20
+m5-crf40 b 33 --preset 5 --crf 40
+m5-crf60 b 33 --preset 5 --crf 60
+m6 b 33 --preset 6 --crf 40
+m7 b 33 --preset 7 --crf 40
+m8 b 33 --preset 8 --crf 40
+ld-m3 a 9 --preset 3 --crf 40 --pred-struct 1
+ld-m5 b 33 --preset 5 --crf 40 --pred-struct 1
+ld-hl1 b 33 --preset 5 --crf 40 --pred-struct 1 --hierarchical-levels 1
+ld-hl2 b 33 --preset 5 --crf 40 --pred-struct 1 --hierarchical-levels 2
+cbr b 40 --preset 5 --rc 2 --tbr 400 --pred-struct 1
+vbr b 33 --preset 5 --rc 1 --tbr 400
+intra-m5 b 4 --preset 5 --crf 40 --keyint 1
+intra-m8 b 4 --preset 8 --crf 40 --keyint 1
+intra-m9 b 4 --preset 9 --crf 40 --keyint 1
+key10 b 33 --preset 5 --crf 45 --keyint 10
+screen s 17 --preset 5 --crf 40 --scm 1
+screen-ld s 17 --preset 5 --crf 40 --scm 1 --pred-struct 1
+b10 t 17 --preset 5 --crf 40 --input-depth 10
+b10-m3 t 9 --preset 3 --crf 40 --input-depth 10
+b10-ld t 33 --preset 5 --crf 40 --input-depth 10 --pred-struct 1
+b10-cbr t 33 --preset 5 --rc 2 --tbr 200 --input-depth 10 --pred-struct 1
+m5-720 c 9 --preset 5 --crf 40
+ld-720 c 9 --preset 5 --crf 40 --pred-struct 1
+lp1 b 17 --preset 5 --crf 40 --lp 1
+lp4 b 17 --preset 5 --crf 40 --lp 4
