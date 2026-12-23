@@ -1119,6 +1119,14 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
                     cur_ref->width       = ref_obj->mi_cols << MI_SIZE_LOG2;
                     // The embedded layer of a reference is its view, as the decoder's init_ref_map_pair() sets it
                     cur_ref->mlayer_id = ref_obj->view_id;
+                    // Only the first slot of a repeated frame is used for inference, as in init_ref_map_pair()
+                    cur_ref->ref_frame_for_inference = 1;
+                    for (int slot = 0; slot < get_ref_frame_map_idx(av2_cm, ref); slot++) {
+                        if (entry_ppcs->dpb_ref_valid[slot] && entry_ppcs->dpb_picture_number[slot] == ref_poc &&
+                            entry_ppcs->dpb_view[slot] == ref_view) {
+                            cur_ref->ref_frame_for_inference = -1;
+                        }
+                    }
 
 #if DEBUG_SFRAME
                     if (scs->static_config.pass != ENC_FIRST_PASS) {

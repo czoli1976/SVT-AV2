@@ -45,6 +45,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,7 @@
 #include "ec_object.h"
 #include "multiview.h"
 #include "sequence_control_set.h"
+#include "av2/common/pred_common.h"
 
 extern "C" {
 #include "pd_process.h"
@@ -1665,6 +1667,36 @@ TEST(MultiviewDpbModelTest, MultiSlotRefresh) {
     EXPECT_TRUE(apply(&m, dpb_pic(2, 1, 7, 1, true, 0)));
     EXPECT_FALSE(m.slot[2].out_pending);
     EXPECT_FALSE(m.slot[3].out_pending);
+}
+
+// A picture held in two slots is inferred only from the first one. The picture
+// of another view at the same time is not a duplicate.
+TEST(MultiviewReferenceInferenceTest, DuplicateSlotDoesNotHideOtherView) {
+    std::unique_ptr<AV2_COMMON> cm(new AV2_COMMON{});
+    cm->current_frame.frame_type = INTER_FRAME;
+    cm->quant_params.base_qindex = 100;
+    cm->ref_frames_info.num_total_refs = 3;
+    for (int i = 0; i < 3; i++)
+        cm->remapped_ref_idx[i] = i;
+
+    const auto set_ref = [&](int slot, int qp, int view, int eligible) {
+        RefFrameMapPair& ref = cm->ref_frame_map_pairs[slot];
+        ref.frame_type = INTER_FRAME;
+        ref.base_qindex = qp;
+        ref.disp_order = 128;
+        ref.mlayer_id = view;
+        ref.width = 128;
+        ref.height = 72;
+        ref.ref_frame_for_inference = eligible;
+    };
+    set_ref(0, 110, 0, 1);   // first slot holding view 0, picture 128
+    set_ref(1, 100, 0, -1);  // repeated view 0 picture in a later slot
+    set_ref(2, 105, 1, 1);   // same time, other view: not a duplicate
+
+    int selected[2] = {PRIMARY_REF_NONE, PRIMARY_REF_NONE};
+    choose_primary_secondary_ref_frame(cm.get(), selected, 0);
+    EXPECT_EQ(2, selected[0]);
+    EXPECT_EQ(0, selected[1]);
 }
 
 /* The output rules: refreshing the slot of a pending picture, which the

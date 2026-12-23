@@ -505,7 +505,7 @@ void choose_primary_secondary_ref_frame(const AV2_COMMON *const cm,
   for (int i = 0; i < n_refs; i++) {
     RefFrameMapPair cur_ref = ref_frame_map_pairs[get_ref_frame_map_idx(cm, i)];
     //if (cur_ref.ref_frame_restricted == 1) continue;
-    if (//cur_ref.ref_frame_for_inference == -1 ||
+    if (cur_ref.ref_frame_for_inference == -1 ||
         cur_ref.frame_type != INTER_FRAME)
       continue;
 

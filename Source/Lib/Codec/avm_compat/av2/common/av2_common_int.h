@@ -3535,7 +3535,7 @@ static INLINE void get_secondary_reference_frame_idx(const AV2_COMMON *const cm,
       RefFrameMapPair cur_ref =
           cm->ref_frame_map_pairs[get_ref_frame_map_idx(cm, ref_frame)];
       if (ref_frame == cm->features.primary_ref_frame ||
-          //cur_ref.ref_frame_for_inference == -1 ||
+          cur_ref.ref_frame_for_inference == -1 ||
           cur_ref.frame_type != INTER_FRAME)
         continue;
       break;
