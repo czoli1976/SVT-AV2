@@ -466,6 +466,21 @@ static INLINE void inter_predictor_lbd(const uint8_t *src, int src_stride, uint8
         src, src_stride, dst, dst_stride, w, h, interp_filters, sp.subpel_x, sp.subpel_y, conv_params);
 }
 
+// Luma halves of the compound predictions of a block, shared by the candidates with the same reference and MV
+#define COMP_HALF_SLOTS 16
+#define COMP_HALF_MAX_SIZE 64
+typedef struct CompHalfCache {
+    CONV_BUF_TYPE buf[COMP_HALF_SLOTS][COMP_HALF_MAX_SIZE * COMP_HALF_MAX_SIZE];
+    struct {
+        const uint8_t* src;
+        const InterpFilterParams* filter_x;
+        const InterpFilterParams* filter_y;
+        int src_stride, subpel_x, subpel_y, w, h;
+    } key[COMP_HALF_SLOTS];
+    int count;
+    CONV_BUF_TYPE* first; // first half of the prediction being built, NULL when it is in tmp_conv_dst
+} CompHalfCache;
+
 static INLINE int is_interinter_compound_used(COMPOUND_TYPE type,
                                               BLOCK_SIZE sb_type) {
   const int comp_allowed = is_comp_ref_allowed(sb_type);

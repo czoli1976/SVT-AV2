@@ -3088,6 +3088,9 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     ctx->mds0_best_class       = 0;
     ctx->mds0_best_class0_cost = (uint64_t)~0;
     ctx->mds0_reg_intra_cutoff = (uint64_t)~0;
+    ctx->comp_half_cache->count  = 0;
+    ctx->comp_half_cache->first  = NULL;
+    ctx->av2x->e_mbd.comp_halves = ctx->comp_half_cache;
     for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
         if (cand_class_it == CAND_CLASS_5 && ctx->mrls_ctrls.enabled) {
             if (skip_mrl_class(pcs, ctx, best_md_stage_cost)) {
@@ -3257,6 +3260,7 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     // bound: it cannot seed the TXS budget
     init_txs_stage_history(ctx);
     md_stage_3(pcs, ctx, input_pic, &loc, ctx->md_stage_3_total_count);
+    ctx->av2x->e_mbd.comp_halves = NULL;
 
     // Full Mode Decision (choose the best mode)
     uint32_t candidate_index = svt_aom_product_full_mode_decision(

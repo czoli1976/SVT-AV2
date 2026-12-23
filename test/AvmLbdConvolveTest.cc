@@ -501,6 +501,60 @@ class AvmLbdConvolveCompoundTest
         }
     }
 
+    // svt_av2_comp_average_lbd() on two separate halves against the kernels
+    // with do_average = 1
+    void check_average(bool extreme) {
+        const int src_offset = kBorder * kSrcStride + kBorder;
+        const InterpFilterParams *filters[2] = {
+            av2_get_interp_filter_params_with_block_size(EIGHTTAP_REGULAR,
+                                                         width_),
+            av2_get_interp_filter_params_with_block_size(EIGHTTAP_REGULAR,
+                                                         height_)};
+        CONV_BUF_TYPE *const half[2] = {conv8_, conv16_};
+        uint8_t *const dst = (uint8_t *)dst16_;
+        for (int pos = 0; pos < 16; ++pos) {
+            fill(extreme);
+            memset(dst, 0, kDstStride * height_);
+            memset(dst8_, 0, kDstStride * height_);
+            ConvolveParams conv_params;
+            for (int ref = 0; ref < 2; ++ref) {
+                conv_params = get_conv_params_no_round(
+                    0, AVM_PLANE_Y, half[ref], width_, 1, 8);
+                av2_convolve_2d_facade_lbd(src8_[ref] + src_offset,
+                                           kSrcStride,
+                                           nullptr,
+                                           0,
+                                           width_,
+                                           height_,
+                                           filters,
+                                           pos,
+                                           15 - pos,
+                                           &conv_params);
+            }
+            svt_av2_comp_average_lbd(half[0],
+                                     half[1],
+                                     dst,
+                                     kDstStride,
+                                     width_,
+                                     height_,
+                                     &conv_params);
+            conv_params =
+                get_conv_params_no_round(1, AVM_PLANE_Y, half[0], width_, 1, 8);
+            av2_convolve_2d_facade_lbd(src8_[1] + src_offset,
+                                       kSrcStride,
+                                       dst8_,
+                                       kDstStride,
+                                       width_,
+                                       height_,
+                                       filters,
+                                       pos,
+                                       15 - pos,
+                                       &conv_params);
+            ASSERT_EQ(0, memcmp(dst8_, dst, kDstStride * height_))
+                << width_ << "x" << height_ << " subpel " << pos;
+        }
+    }
+
   protected:
     SVTRandom rnd_;
     const int width_;
@@ -513,6 +567,11 @@ class AvmLbdConvolveCompoundTest
     uint8_t *dst8_ = nullptr;
     uint16_t *dst16_ = nullptr;
 };
+
+TEST_P(AvmLbdConvolveCompoundTest, AverageTest) {
+    check_average(false);
+    check_average(true);
+}
 
 TEST_P(AvmLbdConvolveCompoundTest, MatchTest) {
     run(false);
@@ -723,6 +782,16 @@ INSTANTIATE_TEST_SUITE_P(C_Refinemv, AvmLbdConvolveTest,
                          ::testing::Values(REFINEMV_SIZES(CONV_PARAM, kIsaC)));
 INSTANTIATE_TEST_SUITE_P(C, AvmLbdConvolveCompoundTest,
                          ::testing::Values(CONV_SIZES(CONV_PARAM, kIsaC)));
+
+#ifdef ARCH_AARCH64
+static const LbdConvolveIsa kIsaNeon = {SVT_CPU_FLAGS_NEON,
+                                        SVT_CPU_FLAGS_NEON,
+                                        svt_av2_convolve_2d_sr_neon,
+                                        svt_av2_jnt_convolve_2d_neon};
+
+INSTANTIATE_TEST_SUITE_P(NEON, AvmLbdConvolveCompoundTest,
+                         ::testing::Values(CONV_SIZES(CONV_PARAM, kIsaNeon)));
+#endif  // ARCH_AARCH64
 
 static const LbdBlendIsa kBlendC = {0, 0, svt_aom_lowbd_blend_a64_d16_mask_c};
 

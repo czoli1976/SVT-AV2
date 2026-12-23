@@ -100,6 +100,7 @@ static void mode_decision_context_dctor(Ptr p) {
     SVT_FREE_ARRAY(obj->palette_cand_pmi);
     if (obj->av2x) {
         SVT_FREE(obj->av2x->tmp_conv_dst);
+        SVT_FREE_ALIGNED(obj->comp_half_cache);
         SVT_FREE_ALIGNED(obj->av2x->opfl_vxy_bufs);
         SVT_FREE_ALIGNED(obj->av2x->opfl_gxy_bufs);
         SVT_FREE_ALIGNED(obj->av2x->opfl_dst_bufs);
@@ -822,6 +823,7 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
 
     SVT_CALLOC(ctx->av2x->tmp_conv_dst, MAX_SB_SIZE * MAX_SB_SIZE, sizeof(uint16_t));
     ctx->av2x->e_mbd.tmp_conv_dst = ctx->av2x->tmp_conv_dst;
+    SVT_MALLOC_ALIGNED(ctx->comp_half_cache, sizeof(*ctx->comp_half_cache));
     // Optical-flow refinement scratch, allocated as in the avm encoder (encoder.c)
     SVT_CALLOC_ALIGNED_ARRAY(ctx->av2x->opfl_vxy_bufs, N_OF_OFFSETS * 4);
     ctx->av2x->e_mbd.opfl_vxy_bufs = ctx->av2x->opfl_vxy_bufs;

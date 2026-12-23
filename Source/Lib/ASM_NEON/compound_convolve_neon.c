@@ -2383,3 +2383,38 @@ void svt_av2_jnt_convolve_y_neon(const uint8_t* src, int32_t src_stride, uint8_t
         }
     }
 }
+
+void svt_av2_comp_average_lbd_neon(const uint16_t* first, const uint16_t* second, uint8_t* dst, int32_t dst_stride,
+                                   int32_t w, int32_t h, const ConvolveParams* conv_params) {
+    const int32_t bits = 2 * FILTER_BITS - conv_params->round_0 - conv_params->round_1;
+    if (bits != 4 || w % 4) {
+        svt_av2_comp_average_lbd_c(first, second, dst, dst_stride, w, h, conv_params);
+        return;
+    }
+    const int32_t    offset_bits  = 8 + bits;
+    const uint16x8_t round_offset = vdupq_n_u16((1 << offset_bits) + (1 << (offset_bits - 1)));
+    do {
+        int32_t x = 0;
+        for (; x + 16 <= w; x += 16) {
+            const uint16x8_t a0 = vhaddq_u16(vld1q_u16(first + x), vld1q_u16(second + x));
+            const uint16x8_t a1 = vhaddq_u16(vld1q_u16(first + x + 8), vld1q_u16(second + x + 8));
+            const uint8x8_t  d0 = vqrshrun_n_s16(vreinterpretq_s16_u16(vsubq_u16(a0, round_offset)), 4);
+            const uint8x8_t  d1 = vqrshrun_n_s16(vreinterpretq_s16_u16(vsubq_u16(a1, round_offset)), 4);
+            vst1q_u8(dst + x, vcombine_u8(d0, d1));
+        }
+        if (x + 8 <= w) {
+            const uint16x8_t a0 = vhaddq_u16(vld1q_u16(first + x), vld1q_u16(second + x));
+            vst1_u8(dst + x, vqrshrun_n_s16(vreinterpretq_s16_u16(vsubq_u16(a0, round_offset)), 4));
+            x += 8;
+        }
+        if (x + 4 <= w) {
+            const uint16x4_t a0 = vhadd_u16(vld1_u16(first + x), vld1_u16(second + x));
+            const uint16x8_t a  = vcombine_u16(a0, a0);
+            const uint8x8_t  d0 = vqrshrun_n_s16(vreinterpretq_s16_u16(vsubq_u16(a, round_offset)), 4);
+            vst1_lane_u32((uint32_t*)(dst + x), vreinterpret_u32_u8(d0), 0);
+        }
+        first += w;
+        second += w;
+        dst += dst_stride;
+    } while (--h);
+}

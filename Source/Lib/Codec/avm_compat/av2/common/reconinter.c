@@ -2292,6 +2292,48 @@ void av2_build_one_inter_predictor(
   }
 }
 
+// Returns the cached half prediction, built on first use, or NULL if it cannot be cached
+static CONV_BUF_TYPE *get_comp_half(CompHalfCache *cache, const uint8_t *src, int src_stride,
+                                    const InterPredParams *params, const SubpelParams *subpel_params) {
+    const int w = params->block_width;
+    const int h = params->block_height;
+    if (params->mode != TRANSLATION_PRED || params->conv_params.plane != 0 || params->use_ref_padding ||
+        w > COMP_HALF_MAX_SIZE || h > COMP_HALF_MAX_SIZE) {
+        return NULL;
+    }
+    int i = 0;
+    for (; i < cache->count; i++) {
+        if (cache->key[i].src == src && cache->key[i].subpel_x == subpel_params->subpel_x &&
+            cache->key[i].subpel_y == subpel_params->subpel_y && cache->key[i].src_stride == src_stride &&
+            cache->key[i].w == w && cache->key[i].h == h &&
+            cache->key[i].filter_x == params->interp_filter_params[0] &&
+            cache->key[i].filter_y == params->interp_filter_params[1]) {
+            return cache->buf[i];
+        }
+    }
+    if (i == COMP_HALF_SLOTS) {
+        return NULL;
+    }
+    ConvolveParams conv = params->conv_params;
+    conv.do_average     = 0;
+    conv.fwd_offset     = 0;
+    conv.bck_offset     = 0;
+    conv.dst            = cache->buf[i];
+    conv.dst_stride     = w;
+    const InterpFilterParams *filters[2] = {params->interp_filter_params[0], params->interp_filter_params[1]};
+    inter_predictor_lbd(src, src_stride, NULL, 0, subpel_params, w, h, &conv, filters);
+    cache->key[i].src        = src;
+    cache->key[i].src_stride = src_stride;
+    cache->key[i].subpel_x   = subpel_params->subpel_x;
+    cache->key[i].subpel_y   = subpel_params->subpel_y;
+    cache->key[i].w          = w;
+    cache->key[i].h          = h;
+    cache->key[i].filter_x   = filters[0];
+    cache->key[i].filter_y   = filters[1];
+    cache->count             = i + 1;
+    return cache->buf[i];
+}
+
 void av2_build_one_inter_predictor_lbd(uint8_t *dst, int dst_stride, const MV *const src_mv,
                                        InterPredParams *inter_pred_params, MACROBLOCKD *xd, int mi_x, int mi_y,
                                        int ref, const struct buf_2d_lbd *pre_lbd,
@@ -2333,6 +2375,39 @@ void av2_build_one_inter_predictor_lbd(uint8_t *dst, int dst_stride, const MV *c
     }
 
     assert(IMPLIES(ref == 0, !use_bacp));
+
+    // xd is NULL in the temporal filter, which has no compound predictions
+    CompHalfCache *const cache = inter_pred_params->conv_params.is_compound ? xd->comp_halves : NULL;
+    if (cache) {
+        if (ref == 0) {
+            cache->first = inter_pred_params->comp_mode == UNIFORM_COMP
+                ? get_comp_half(cache, src, src_stride, inter_pred_params, &subpel_params)
+                : NULL;
+            if (cache->first) {
+                return;
+            }
+        } else if (cache->first) {
+            CONV_BUF_TYPE *const first = cache->first;
+            cache->first               = NULL;
+            if (inter_pred_params->comp_mode == UNIFORM_COMP && inter_pred_params->conv_params.do_average &&
+                !is_uneven_wtd_comp_avg(&inter_pred_params->conv_params)) {
+                const CONV_BUF_TYPE *const second = get_comp_half(
+                    cache, src, src_stride, inter_pred_params, &subpel_params);
+                if (second) {
+                    svt_av2_comp_average_lbd(first,
+                                        second,
+                                        dst,
+                                        dst_stride,
+                                        inter_pred_params->block_width,
+                                        inter_pred_params->block_height,
+                                        &inter_pred_params->conv_params);
+                    return;
+                }
+            }
+            inter_pred_params->conv_params.dst        = first;
+            inter_pred_params->conv_params.dst_stride = inter_pred_params->block_width;
+        }
+    }
 
     if (inter_pred_params->comp_mode == UNIFORM_SINGLE || inter_pred_params->comp_mode == UNIFORM_COMP) {
         av2_make_inter_predictor_lbd(src, src_stride, dst, dst_stride, inter_pred_params, &subpel_params);
