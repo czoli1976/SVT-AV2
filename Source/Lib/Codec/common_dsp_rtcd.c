@@ -2330,7 +2330,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_dip_matrix_multiplication, av2_dip_matrix_multiplication_c);
     SET_ONLY_C(resample_output, resample_output_c);
     SET_ONLY_C(resample_output_lbd, resample_output_lbd_c);
-    SET_ONLY_C(avm_highbd_quantize_b, avm_highbd_quantize_b_c);
+    SET_NEON(avm_highbd_quantize_b, avm_highbd_quantize_b_c, avm_highbd_quantize_b_neon);
     SET_ONLY_C(avm_sum_squares_2d_i16, avm_sum_squares_2d_i16_c);
     SET_ONLY_C(avm_sum_squares_i32, avm_sum_squares_i32_c);
     SET_ONLY_C(avm_sum_sse_2d_i16, avm_sum_sse_2d_i16_c);

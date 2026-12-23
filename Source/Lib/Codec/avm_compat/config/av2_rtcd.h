@@ -640,6 +640,11 @@ void avm_highbd_quantize_b_avx2(int use_tcq_deadzone_boost, const tran_low_t* co
                                 const int32_t* quant_shift_ptr, tran_low_t* qcoeff_ptr, tran_low_t* dqcoeff_ptr,
                                 const int32_t* dequant_ptr, uint16_t* eob_ptr, const int16_t* scan,
                                 const int16_t* iscan, const int log_scale);
+void avm_highbd_quantize_b_neon(int use_tcq_deadzone_boost, const tran_low_t* coeff_ptr, intptr_t n_coeffs,
+                                const int32_t* zbin_ptr, const int32_t* round_ptr, const int32_t* quant_ptr,
+                                const int32_t* quant_shift_ptr, tran_low_t* qcoeff_ptr, tran_low_t* dqcoeff_ptr,
+                                const int32_t* dequant_ptr, uint16_t* eob_ptr, const int16_t* scan,
+                                const int16_t* iscan, const int log_scale);
 RTCD_EXTERN void (*avm_highbd_quantize_b)(int use_tcq_deadzone_boost, const tran_low_t* coeff_ptr, intptr_t n_coeffs,
                                           const int32_t* zbin_ptr, const int32_t* round_ptr, const int32_t* quant_ptr,
                                           const int32_t* quant_shift_ptr, tran_low_t* qcoeff_ptr,
