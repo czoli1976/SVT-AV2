@@ -2343,6 +2343,8 @@ typedef struct macroblockd {
    * 'cpi->tile_thr_data[t].td->mb.tmp_conv_dst'.
    */
   CONV_BUF_TYPE *tmp_conv_dst;
+  // Cached luma halves of compound predictions, or NULL
+  struct CompHalfCache *comp_halves;
   /*!
    * Temporary buffers used to store the OPFL MV offsets.
    */

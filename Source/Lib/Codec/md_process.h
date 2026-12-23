@@ -822,6 +822,7 @@ typedef struct ModeDecisionContext {
     MdRateEstimationContext* md_rate_est_ctx;
     MdRateEstimationContext* rate_est_table;
     struct macroblock*       av2x;
+    struct CompHalfCache*    comp_half_cache; // e_mbd.comp_halves while a block is decided
     coeff_info               rdoq_coef_info_buf[MAX_TX_SQUARE];
     // Multi-Pass PD: per-4x4 PD_PASS_0 decision info for the SB
     Pd0Info pd0_info[MAX_MIB_SQUARE];

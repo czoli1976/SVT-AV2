@@ -655,6 +655,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_SSE2_AVX2_AVX512(svt_av2_convolve_x_sr, svt_av2_convolve_x_sr_c, svt_av2_convolve_x_sr_sse2, svt_av2_convolve_x_sr_avx2, svt_av2_convolve_x_sr_avx512);
     SET_SSE2_AVX2_AVX512(svt_av2_convolve_y_sr, svt_av2_convolve_y_sr_c, svt_av2_convolve_y_sr_sse2, svt_av2_convolve_y_sr_avx2, svt_av2_convolve_y_sr_avx512);
     SET_SSE2_SSSE3_AVX2_AVX512(svt_av2_jnt_convolve_2d, svt_av2_jnt_convolve_2d_c, svt_av2_jnt_convolve_2d_sse2, svt_av2_jnt_convolve_2d_ssse3, svt_av2_jnt_convolve_2d_avx2, svt_av2_jnt_convolve_2d_avx512);
+    SET_ONLY_C(svt_av2_comp_average_lbd, svt_av2_comp_average_lbd_c);
     SET_SSE2_AVX2_AVX512(svt_av2_jnt_convolve_2d_copy, svt_av2_jnt_convolve_2d_copy_c, svt_av2_jnt_convolve_2d_copy_sse2, svt_av2_jnt_convolve_2d_copy_avx2, svt_av2_jnt_convolve_2d_copy_avx512);
     SET_SSE2_AVX2_AVX512(svt_av2_jnt_convolve_x, svt_av2_jnt_convolve_x_c, svt_av2_jnt_convolve_x_sse2, svt_av2_jnt_convolve_x_avx2, svt_av2_jnt_convolve_x_avx512);
     SET_SSE2_AVX2_AVX512(svt_av2_jnt_convolve_y, svt_av2_jnt_convolve_y_c, svt_av2_jnt_convolve_y_sse2, svt_av2_jnt_convolve_y_avx2, svt_av2_jnt_convolve_y_avx512);
@@ -1572,6 +1573,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_NEON_NEON_DOTPROD_NEON_I8MM(svt_av2_convolve_x_sr, svt_av2_convolve_x_sr_c, svt_av2_convolve_x_sr_neon, svt_av2_convolve_x_sr_neon_dotprod, svt_av2_convolve_x_sr_neon_i8mm);
     SET_NEON_NEON_DOTPROD_NEON_I8MM(svt_av2_convolve_y_sr, svt_av2_convolve_y_sr_c, svt_av2_convolve_y_sr_neon, svt_av2_convolve_y_sr_neon, svt_av2_convolve_y_sr_neon_i8mm);
     SET_NEON_NEON_DOTPROD_NEON_I8MM(svt_av2_jnt_convolve_2d, svt_av2_jnt_convolve_2d_c, svt_av2_jnt_convolve_2d_neon, svt_av2_jnt_convolve_2d_neon_dotprod, svt_av2_jnt_convolve_2d_neon_i8mm);
+    SET_NEON(svt_av2_comp_average_lbd, svt_av2_comp_average_lbd_c, svt_av2_comp_average_lbd_neon);
     SET_NEON(svt_av2_jnt_convolve_2d_copy, svt_av2_jnt_convolve_2d_copy_c, svt_av2_jnt_convolve_2d_copy_neon);
     SET_NEON_NEON_DOTPROD_NEON_I8MM(svt_av2_jnt_convolve_x, svt_av2_jnt_convolve_x_c, svt_av2_jnt_convolve_x_neon, svt_av2_jnt_convolve_x_neon_dotprod, svt_av2_jnt_convolve_x_neon_i8mm);
     SET_NEON_NEON_DOTPROD_NEON_I8MM(svt_av2_jnt_convolve_y, svt_av2_jnt_convolve_y_c, svt_av2_jnt_convolve_y_neon, svt_av2_jnt_convolve_y_neon_dotprod, svt_av2_jnt_convolve_y_neon_i8mm);
@@ -2480,6 +2482,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(svt_av2_convolve_x_sr, svt_av2_convolve_x_sr_c);
     SET_ONLY_C(svt_av2_convolve_y_sr, svt_av2_convolve_y_sr_c);
     SET_ONLY_C(svt_av2_jnt_convolve_2d, svt_av2_jnt_convolve_2d_c);
+    SET_ONLY_C(svt_av2_comp_average_lbd, svt_av2_comp_average_lbd_c);
     SET_ONLY_C(svt_av2_jnt_convolve_2d_copy, svt_av2_jnt_convolve_2d_copy_c);
     SET_ONLY_C(svt_av2_jnt_convolve_x, svt_av2_jnt_convolve_x_c);
     SET_ONLY_C(svt_av2_jnt_convolve_y, svt_av2_jnt_convolve_y_c);

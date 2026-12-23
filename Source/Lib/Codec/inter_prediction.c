@@ -435,6 +435,23 @@ void svt_av2_jnt_convolve_x_c(const uint8_t* src, int32_t src_stride, uint8_t* d
     }
 }
 
+// Averages two packed predictions stored by the 8-bit svt_av2_jnt_convolve_* kernels with do_average = 0
+void svt_av2_comp_average_lbd_c(const uint16_t* first, const uint16_t* second, uint8_t* dst, int32_t dst_stride,
+                                int32_t w, int32_t h, const ConvolveParams* conv_params) {
+    const int32_t bits         = 2 * FILTER_BITS - conv_params->round_0 - conv_params->round_1;
+    const int32_t offset_bits  = 8 + bits;
+    const int32_t round_offset = (1 << offset_bits) + (1 << (offset_bits - 1));
+    for (int32_t y = 0; y < h; y++) {
+        for (int32_t x = 0; x < w; x++) {
+            const int32_t avg = ((first[x] + second[x]) >> 1) - round_offset;
+            dst[x]            = clip_pixel_highbd(ROUND_POWER_OF_TWO(avg, bits), 8);
+        }
+        first += w;
+        second += w;
+        dst += dst_stride;
+    }
+}
+
 void svt_av2_jnt_convolve_2d_copy_c(const uint8_t* src, int32_t src_stride, uint8_t* dst8, int32_t dst8_stride,
                                     int32_t w, int32_t h, const SV1_InterpFilterParams* filter_params_x,
                                     const SV1_InterpFilterParams* filter_params_y, const int32_t subpel_x_q4,
