@@ -21,6 +21,7 @@
 #include "md_config_process.h"
 #include "enc_mode_config.h"
 #include "avm_compat/av2/common/gdf.h"
+#include "avm_compat/av2/common/tile_common.h"
 #include "avm_compat/avm_scale/yv12config.h"
 #include "svt_malloc.h"
 #include "enc_ccso.h"
@@ -1278,6 +1279,13 @@ static SvtErrorType picture_parent_control_set_ctor(PictureParentControlSet* obj
     object_ptr->log2_tile_rows = init_data_ptr->log2_tile_rows;
     object_ptr->log2_tile_cols = init_data_ptr->log2_tile_cols;
     object_ptr->log2_sb_size   = init_data_ptr->log2_sb_size;
+    svt_av2_set_uniform_tiles(&object_ptr->av2_cm->tiles,
+                              object_ptr->av1_cm->mi_rows,
+                              object_ptr->av1_cm->mi_cols,
+                              object_ptr->log2_sb_size,
+                              object_ptr->log2_sb_size,
+                              object_ptr->log2_tile_cols,
+                              object_ptr->log2_tile_rows);
     svt_aom_set_tile_info(object_ptr);
     SVT_MALLOC_ARRAY(object_ptr->tile_group_info,
                      (object_ptr->av1_cm->tiles_info.tile_rows * object_ptr->av1_cm->tiles_info.tile_cols));
