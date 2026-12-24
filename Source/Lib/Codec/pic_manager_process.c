@@ -359,11 +359,7 @@ static SvtErrorType preserve_picture_manager_input_on_backpressure(PictureManage
   return NULL if not found.
 */
 void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
-    SequenceControlSet* scs                  = ppcs->scs;
-    const BLOCK_SIZE    frame_sb_bsize       = svt_aom_get_frame_sb_bsize(scs, ppcs->slice_type);
-    const uint16_t      frame_sb_size        = block_size_wide[frame_sb_bsize];
-    uint8_t             pic_width_in_sb      = (uint8_t)((ppcs->aligned_width + frame_sb_size - 1) / frame_sb_size);
-    uint8_t             picture_height_in_sb = (uint8_t)((ppcs->aligned_height + frame_sb_size - 1) / frame_sb_size);
+    SequenceControlSet* scs = ppcs->scs;
     svt_aom_set_tile_info(ppcs);
     int              sb_size_log2        = ppcs->av2_cm->mib_size_log2;
     uint32_t         enc_dec_seg_col_cnt = scs->enc_dec_segment_col_count_array;
@@ -374,10 +370,6 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
     uint8_t          tile_group_cols     = MIN(tile_cols, scs->tile_group_col_count_array);
     uint8_t          tile_group_rows     = MIN(tile_rows, scs->tile_group_row_count_array);
 
-    if (tile_group_cols * tile_group_rows > 1) {
-        enc_dec_seg_col_cnt = MIN(enc_dec_seg_col_cnt, (uint8_t)(pic_width_in_sb / tile_group_cols));
-        enc_dec_seg_row_cnt = MIN(enc_dec_seg_row_cnt, (uint8_t)(picture_height_in_sb / tile_group_rows));
-    }
     ppcs->tile_group_cols = tile_group_cols;
     ppcs->tile_group_rows = tile_group_rows;
 
@@ -423,12 +415,14 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
                 tg_info_ptr->tile_group_sb_start_y;
             tg_info_ptr->tile_group_width_in_sb = tg_info_ptr->tile_group_sb_end_x - tg_info_ptr->tile_group_sb_start_x;
 
-            // Init segments within the tile group
-            svt_aom_enc_dec_segments_init(ppcs->child_pcs->enc_dec_segment_ctrl[tile_group_idx],
-                                          enc_dec_seg_col_cnt,
-                                          enc_dec_seg_row_cnt,
-                                          tg_info_ptr->tile_group_width_in_sb,
-                                          tg_info_ptr->tile_group_height_in_sb);
+            // Init segments within the tile group. The segment dependencies assume 2 SB columns and rows or more
+            const bool one_group = tile_group_cols * tile_group_rows == 1;
+            svt_aom_enc_dec_segments_init(
+                ppcs->child_pcs->enc_dec_segment_ctrl[tile_group_idx],
+                !one_group && tg_info_ptr->tile_group_height_in_sb == 1 ? 1 : enc_dec_seg_col_cnt,
+                !one_group && tg_info_ptr->tile_group_width_in_sb == 1 ? 1 : enc_dec_seg_row_cnt,
+                tg_info_ptr->tile_group_width_in_sb,
+                tg_info_ptr->tile_group_height_in_sb);
             // Enable tile parallelism in Entropy Coding stage
             for (uint16_t s = top_left_tile_row_idx; s < bottom_right_tile_row_idx; s++) {
                 for (uint16_t d = top_left_tile_col_idx; d < bottom_right_tile_col_idx; d++) {
