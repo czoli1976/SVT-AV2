@@ -90,7 +90,7 @@ void svt_av2_warp_affine_sve(const int32_t* mat, const uint8_t* ref, int width, 
     uint16_t* const dst                   = conv_params->dst;
     const int       dst_stride            = conv_params->dst_stride;
     const int       do_average            = conv_params->do_average;
-    const int       use_dist_wtd_comp_avg = conv_params->use_dist_wtd_comp_avg;
+    const int       use_dist_wtd_comp_avg = conv_params->use_jnt_comp_avg;
 
     assert(IMPLIES(is_compound, dst != NULL));
     assert(IMPLIES(do_average, is_compound));
