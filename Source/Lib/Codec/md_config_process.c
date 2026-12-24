@@ -194,6 +194,14 @@ static void init_frame_rate_tables(PictureControlSet* pcs) {
     svt_av2_fill_coeff_costs(&md_rate_est_ctx->coeff_costs, &pcs->md_frame_context, av2_num_planes(cm));
 }
 
+// Reset the picture level data the tile groups share, before any of them starts
+static void reset_pic_for_enc_dec(PictureControlSet* pcs) {
+    pcs->ppcs->pcs_total_rate = 0;
+    if (pcs->segmentation_neighbor_map->data != NULL) {
+        SVT_MEMSET(pcs->segmentation_neighbor_map->data, ~0, pcs->segmentation_neighbor_map->map_size);
+    }
+}
+
 static void set_primary_ref_frame(AV2_COMMON* const cm);
 
 // Perform initializations needed for MD
@@ -204,6 +212,7 @@ void mdc_init_qp_update(PictureControlSet* pcs) {
     pcs->skip_coded_area    = 0;
     pcs->hp_coded_area      = 0;
     pcs->avg_cnt_zeromv     = 0;
+    reset_pic_for_enc_dec(pcs);
     pcs->bawp_eligible_area = 0;
     pcs->bawp_used_area     = 0;
     svt_av2_qm_init(pcs->ppcs);
@@ -891,6 +900,7 @@ SvtErrorType svt_aom_mode_decision_configuration_kernel_iter(void* context) {
         pcs->skip_coded_area    = 0;
         pcs->hp_coded_area      = 0;
         pcs->avg_cnt_zeromv     = 0;
+        reset_pic_for_enc_dec(pcs);
         pcs->bawp_eligible_area = 0;
         pcs->bawp_used_area     = 0;
         // Init block selection

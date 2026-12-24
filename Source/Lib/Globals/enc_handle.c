@@ -273,9 +273,10 @@ void set_segments_numbers(SequenceControlSet* scs) {
     // Segments will be parallelized within a tile group
     // We can use tile group to control the threads/parallelism in ED stage
     // NOTE:1 col will have better perf for segments for large resolutions
-    //by default, do not use tile prallel. to enable, one can set one tile-group per tile.
-    scs->tile_group_col_count_array = 1;
-    scs->tile_group_row_count_array = 1;
+    // With several threads, every tile is a group and has its own wavefront.
+    const bool tile_par             = lp > PARALLEL_LEVEL_1;
+    scs->tile_group_col_count_array = tile_par ? 1 << scs->static_config.tile_columns : 1;
+    scs->tile_group_row_count_array = tile_par ? 1 << scs->static_config.tile_rows : 1;
 
     // TPL processed in 64x64 blocks, so check width against 64x64 block size (even if SB is 128x128)
     scs->tpl_segment_row_count_array = (lp == PARALLEL_LEVEL_1 ||
@@ -581,8 +582,9 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
     max_tpl_proc = scs->tpl ? get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, 64) : 1;
     max_mdc_proc = scs->picture_control_set_pool_init_count_child;
     max_md_proc  = scs->picture_control_set_pool_init_count_child *
-        get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, scs->super_block_size);
-    max_ec_proc   = scs->picture_control_set_pool_init_count_child;
+        MAX(get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, scs->super_block_size),
+            tile_count > 1 ? 2 * tile_count : 1);
+    max_ec_proc   = scs->picture_control_set_pool_init_count_child * tile_count;
     max_dlf_proc  = scs->picture_control_set_pool_init_count_child;
     max_cdef_proc = scs->picture_control_set_pool_init_count_child * scs->cdef_segment_column_count *
         scs->cdef_segment_row_count;
@@ -629,7 +631,9 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
                                               scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 6 : 4,
                                               scs->picture_control_set_pool_init_count_child,
                                               max_md_proc));
-        scs->total_process_init_count += (scs->entropy_coding_process_init_count = clamp(2, 1, max_ec_proc));
+        scs->total_process_init_count +=
+            (scs->entropy_coding_process_init_count = clamp(
+                 MAX(2, MIN(tile_count, scs->enc_dec_process_init_count)), 1, max_ec_proc));
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(2, 1, max_dlf_proc));
         scs->total_process_init_count += (scs->cdef_process_init_count = clamp(6, 1, max_cdef_proc));
         scs->total_process_init_count += (scs->rest_process_init_count = clamp(2, 1, max_rest_proc));
@@ -673,6 +677,16 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(8, 1, max_dlf_proc));
         scs->total_process_init_count += (scs->cdef_process_init_count = clamp(8, 1, max_cdef_proc));
         scs->total_process_init_count += (scs->rest_process_init_count = clamp(10, 1, max_rest_proc));
+    }
+
+    if (scs->tile_group_col_count_array * scs->tile_group_row_count_array > 1) {
+        // The threads post tasks to themselves. A picture has one task at most for each SB row of each tile group, and
+        // each thread keeps one while it codes: with these objects they never wait for a free one
+        const uint32_t sb_rows = (scs->max_input_luma_height + BLOCK_SIZE_64 - 1) / BLOCK_SIZE_64;
+        scs->mode_decision_configuration_fifo_init_count = MAX(
+            scs->mode_decision_configuration_fifo_init_count,
+            scs->picture_control_set_pool_init_count_child * scs->tile_group_col_count_array * sb_rows +
+                scs->enc_dec_process_init_count);
     }
 
     scs->total_process_init_count += 6; // single processes count

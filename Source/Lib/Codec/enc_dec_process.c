@@ -169,15 +169,6 @@ SvtErrorType svt_aom_enc_dec_context_ctor(ThreadContext* thread_ctx, const EncHa
 }
 
 /**************************************************
- * Reset Segmentation Map
- *************************************************/
-static void reset_segmentation_map(SegmentationNeighborMap* segmentation_map) {
-    if (segmentation_map->data != NULL) {
-        SVT_MEMSET(segmentation_map->data, ~0, segmentation_map->map_size);
-    }
-}
-
-/**************************************************
  * Reset Mode Decision Neighbor Arrays
  *************************************************/
 static void reset_encode_pass_neighbor_arrays(PictureControlSet* pcs, uint16_t tile_idx) {
@@ -210,10 +201,6 @@ static void reset_enc_dec(EncDecContext* ed_ctx, PictureControlSet* pcs, Sequenc
         pcs->scs->static_config.pred_structure == LOW_DELAY ? 0 : 1,
         SVT_TEN_BIT);
     if (segment_index == 0) {
-        if (ed_ctx->tile_group_index == 0) {
-            reset_segmentation_map(pcs->segmentation_neighbor_map);
-        }
-
         for (uint16_t r = pcs->ppcs->tile_group_info[tile_group_idx].tile_group_tile_start_y;
              r < pcs->ppcs->tile_group_info[tile_group_idx].tile_group_tile_end_y;
              r++) {
@@ -374,6 +361,91 @@ static SvtErrorType assign_enc_dec_segments(EncDecSegments* segmentPtr, uint16_t
     }
 
     *continue_processing = continue_processing_flag;
+    return SVT_ErrorNone;
+}
+
+/******************************************************
+ * Several tile groups: segments of all of them share one set of ready rows. A thread that needs work takes the ready
+ * row of the tile group with the most work left, so that the tile groups finish together. As above, the number of
+ * tasks in the queue is the number of ready rows that no thread has taken.
+ ******************************************************/
+static SvtErrorType assign_tile_group_segments(PictureControlSet* pcs, uint16_t* tile_group, uint16_t* segment,
+                                               EncDecTasks* task, Fifo* task_fifo, bool* continue_processing) {
+    const uint16_t  tg_count  = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
+    EncDecSegments* seg       = pcs->enc_dec_segment_ctrl[*tile_group];
+    uint32_t        new_ready = 0;
+
+    *continue_processing = false;
+    svt_block_on_mutex(pcs->enc_dec_sched_mutex);
+    if (task->input_type == ENCDEC_TASKS_MDC_INPUT) {
+        // First task of the tile group: its first row can start
+        for (uint32_t row = 0; row < seg->segment_row_count; ++row) {
+            seg->row_array[row].current_seg_index = seg->row_array[row].starting_seg_index;
+        }
+        seg->remaining_sbs = 0;
+        for (uint32_t i = 0; i < seg->segment_ttl_count; ++i) {
+            seg->remaining_sbs += seg->valid_sb_count_array[i];
+        }
+        seg->ready_rows  = 1;
+        new_ready        = 1;
+        task->input_type = ENCDEC_TASKS_CONTINUE;
+    } else if (task->input_type == ENCDEC_TASKS_ENCDEC_INPUT) {
+        new_ready        = 1;
+        task->input_type = ENCDEC_TASKS_CONTINUE;
+    } else {
+        // A segment is done: the right one and the bottom left one may be able to start
+        const uint32_t row = *segment / seg->segment_band_count;
+        seg->remaining_sbs -= seg->valid_sb_count_array[*segment];
+        if (*segment < seg->row_array[row].ending_seg_index && --seg->dep_map.dependency_map[*segment + 1] == 0) {
+            seg->ready_rows |= 1ull << row;
+            ++new_ready;
+        }
+        const uint32_t below = *segment + seg->segment_band_count;
+        if (row < seg->segment_row_count - 1 && below >= seg->row_array[row + 1].starting_seg_index &&
+            --seg->dep_map.dependency_map[below] == 0) {
+            seg->ready_rows |= 1ull << (row + 1);
+            ++new_ready;
+        }
+    }
+    if (new_ready) {
+        int best = -1;
+        for (uint16_t i = 0; i < tg_count; ++i) {
+            const EncDecSegments* s = pcs->enc_dec_segment_ctrl[i];
+            if (s->ready_rows && (best < 0 || s->remaining_sbs > pcs->enc_dec_segment_ctrl[best]->remaining_sbs)) {
+                best = i;
+            }
+        }
+        svt_aom_assert_err(best >= 0, "a task without a segment that can start");
+        seg          = pcs->enc_dec_segment_ctrl[best];
+        uint32_t row = 0;
+        while (!(seg->ready_rows >> row & 1)) {
+            ++row;
+        }
+        seg->ready_rows &= ~(1ull << row);
+        *tile_group          = (uint16_t)best;
+        *segment             = seg->row_array[row].current_seg_index++;
+        *continue_processing = true;
+    }
+    svt_release_mutex(pcs->enc_dec_sched_mutex);
+
+    // This thread goes on with one of the segments, each of the others needs a task
+    for (; new_ready > 1; --new_ready) {
+        ObjectWrapper* wrapper = NULL;
+        SvtErrorType   status  = svt_get_empty_object(task_fifo, &wrapper);
+        if (status != SVT_ErrorNone) {
+            return status;
+        }
+        EncDecTasks* next         = (EncDecTasks*)wrapper->object_ptr;
+        next->input_type          = ENCDEC_TASKS_ENCDEC_INPUT;
+        next->enc_dec_segment_row = 0;
+        next->pcs_wrapper         = task->pcs_wrapper;
+        next->tile_group_index    = *tile_group;
+        status                    = svt_post_full_object(wrapper);
+        if (status != SVT_ErrorNone) {
+            svt_release_object(wrapper);
+            return status;
+        }
+    }
     return SVT_ErrorNone;
 }
 
@@ -1715,13 +1787,21 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                     &ed_ctx->md_ctx->rate_est_table->coeff_costs, &pcs->md_frame_context, av2_num_planes(ppcs->av2_cm));
             }
             // Segment-loop
+            const bool share_tile_groups = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows > 1;
             for (;;) {
                 bool         continue_processing;
-                SvtErrorType return_error = assign_enc_dec_segments(segments_ptr,
-                                                                    &segment_index,
-                                                                    enc_dec_tasks,
-                                                                    ed_ctx->enc_dec_feedback_fifo_ptr,
-                                                                    &continue_processing);
+                SvtErrorType return_error = share_tile_groups
+                    ? assign_tile_group_segments(pcs,
+                                                 &ed_ctx->tile_group_index,
+                                                 &segment_index,
+                                                 enc_dec_tasks,
+                                                 ed_ctx->enc_dec_feedback_fifo_ptr,
+                                                 &continue_processing)
+                    : assign_enc_dec_segments(segments_ptr,
+                                              &segment_index,
+                                              enc_dec_tasks,
+                                              ed_ctx->enc_dec_feedback_fifo_ptr,
+                                              &continue_processing);
                 if (return_error != SVT_ErrorNone) {
                     svt_release_object(enc_dec_tasks_wrapper);
                     return return_error;
@@ -1729,7 +1809,9 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                 if (!continue_processing) {
                     break;
                 }
-                x_sb_start_index = segments_ptr->x_start_array[segment_index];
+                segments_ptr           = pcs->enc_dec_segment_ctrl[ed_ctx->tile_group_index];
+                tile_group_width_in_sb = pcs->ppcs->tile_group_info[ed_ctx->tile_group_index].tile_group_width_in_sb;
+                x_sb_start_index       = segments_ptr->x_start_array[segment_index];
                 y_sb_start_index = segments_ptr->y_start_array[segment_index];
                 sb_start_index   = y_sb_start_index * tile_group_width_in_sb + x_sb_start_index;
                 sb_segment_count = segments_ptr->valid_sb_count_array[segment_index];
@@ -1924,9 +2006,6 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         if (!ed_ctx->md_ctx->bypass_encdec) {
                             ed_ctx->input_samples = pcs->ppcs->enhanced_pic;
                             prepare_input_picture(scs, pcs, ed_ctx, pcs->ppcs->enhanced_pic, sb_origin_x, sb_origin_y);
-                        }
-                        if (sb_index == 0) {
-                            pcs->ppcs->pcs_total_rate = 0;
                         }
                         ed_ctx->coded_area_sb              = 0;
                         ed_ctx->coded_area_sb_cb_offset_uv = 0;
