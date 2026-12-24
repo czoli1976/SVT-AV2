@@ -625,10 +625,15 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
         scs->total_process_init_count += (scs->tpl_disp_process_init_count = clamp(6, 1, max_tpl_proc));
         scs->total_process_init_count += (scs->mode_decision_configuration_process_init_count = clamp(
                                               2, 1, max_mdc_proc));
-        scs->total_process_init_count += (scs->enc_dec_process_init_count = clamp(
-                                              scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 6 : 4,
-                                              scs->picture_control_set_pool_init_count_child,
-                                              max_md_proc));
+        // Real-time encoding codes one picture at a time, and its delay depends on the threads: each level gives
+        // the same number at every resolution (3 at level 2)
+        uint32_t enc_dec_processes = scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 6 : 4;
+        if (scs->static_config.rtc) {
+            enc_dec_processes = lp <= PARALLEL_LEVEL_3 ? 4 : lp <= PARALLEL_LEVEL_4 ? 6 : 8;
+        }
+        scs->total_process_init_count +=
+            (scs->enc_dec_process_init_count = clamp(
+                 enc_dec_processes, scs->picture_control_set_pool_init_count_child, max_md_proc));
         scs->total_process_init_count += (scs->entropy_coding_process_init_count = clamp(2, 1, max_ec_proc));
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(2, 1, max_dlf_proc));
         scs->total_process_init_count += (scs->cdef_process_init_count = clamp(6, 1, max_cdef_proc));
