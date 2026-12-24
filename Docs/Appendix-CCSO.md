@@ -174,7 +174,7 @@ CCSO has no command line token.
 | **Flag**                                  | **Level (Sequence/Picture)** | **Description**                                                                                              |
 | ----------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `enable_ccso`                             | Sequence                     | 1 when the CCSO level of the preset is non-zero (`av2_fill_sequence_header_defaults()`).                     |
-| `ccso_unit_matches_sb_size`               | Sequence                     | 0: the unit size follows the tile alignment. With the single-tile layout of SVT-AV2, units are 256x256 luma. |
+| `ccso_unit_matches_sb_size`               | Sequence                     | 0: the unit size follows the tile alignment. With one tile, units are 256x256 luma.                          |
 | `ccso_ctrls.enabled`                      | Picture                      | Runs the CCSO search and filter for the picture.                                                             |
 | `ccso_early_termination`                  | Picture                      | 0, 1 or 2 (section 2).                                                                                       |
 | `ccso_luma_bypass`                        | Picture                      | Searches luma only if a chroma plane enabled CCSO.                                                           |

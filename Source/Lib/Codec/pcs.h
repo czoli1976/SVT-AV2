@@ -189,7 +189,6 @@ typedef struct PictureControlSet {
     EntropyTileInfo** ec_info;
     Handle            entropy_coding_pic_mutex;
     bool              entropy_coding_pic_reset_flag;
-    uint8_t           tile_size_bytes_minus_1;
     Handle            intra_mutex;
     uint32_t          intra_coded_area;
     uint64_t          inter_coded_area;
@@ -392,9 +391,6 @@ typedef struct PictureControlSet {
     PictureBufferDesc* temp_lf_recon_pic_16bit;
 
     Sv1RestorationInfo rst_info[MAX_PLANES];
-    // rst_end_stripe[i] is one more than the index of the bottom stripe
-    // for tile row i.
-    int32_t  rst_end_stripe[MAX_TILE_ROWS];
     uint8_t  ref_intra_percentage;
     uint8_t  ref_skip_percentage;
     uint16_t ref_far_usage; // mean far_usage of the references of the picture; 0 when none is known

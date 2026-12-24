@@ -792,6 +792,9 @@ typedef struct CommonTileParams {
    */
   int scale_sb; /*!< whether sb size is scaled down from seq level. */
 
+  int context_update_tile_id;  /*!< tile whose CDFs the frame saves. */
+  int tile_size_bytes_minus_1; /*!< bytes of the tile sizes - 1. */
+
   /*!
    * Used when BRU is on, each bit indicates active mode of a tile
    */
