@@ -208,7 +208,8 @@ process. 0 picks a level from the number of cores: 1 core gives 1, 2 cores give
 
 The first pass of a 2-pass encode does not use the lp 3 counts at lp 4 to 6 up
 to 1080p: it takes the counts of lp 4-5, with 20 mode decision threads at lp 6.
-Each count is also capped by the amount of work available (segments and pictures
+In RTC mode (`--rtc 1`) up to 1080p, mode decision has 4 threads at lp 3, 6 at
+lp 4, and 8 at lp 5 and 6. Each count is also capped by the amount of work available (segments and pictures
 in flight). The six single-instance processes (resource coordination, picture
 decision, initial rate control, picture manager, rate control, packetization)
 always have one thread.
