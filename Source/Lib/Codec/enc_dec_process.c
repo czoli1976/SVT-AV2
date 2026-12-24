@@ -1693,7 +1693,11 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
         } else {
             // Initialize non-adaptive rate costs independently of CDF updates.
             // Enabled sub-flags are refreshed per SB in update_sb_cdf_and_rate_est().
-            if (!pcs->cdf_ctrl.update_se) {
+            // They stay the same for the picture, so a thread fills them for its first task only.
+            const bool fill_rates = ed_ctx->rates_pcs != pcs || ed_ctx->rates_id != pcs->md_rates_id;
+            ed_ctx->rates_pcs     = pcs;
+            ed_ctx->rates_id      = pcs->md_rates_id;
+            if (fill_rates && !pcs->cdf_ctrl.update_se) {
                 svt_av2_fill_mode_rates(
                     ppcs->av2_cm, &ed_ctx->md_ctx->rate_est_table->mode_costs, &pcs->md_frame_context);
 
@@ -1710,7 +1714,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                           &ed_ctx->md_ctx->rate_est_table->mv_costs);
                 }
             }
-            if (!pcs->cdf_ctrl.update_coef) {
+            if (fill_rates && !pcs->cdf_ctrl.update_coef) {
                 svt_av2_fill_coeff_costs(
                     &ed_ctx->md_ctx->rate_est_table->coeff_costs, &pcs->md_frame_context, av2_num_planes(ppcs->av2_cm));
             }
@@ -2048,6 +2052,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         }
                     }
                     pcs->enc_dec_coded_sb_count = 0;
+                    ++pcs->md_rates_id;
                     // re-init mode decision configuration for qp update for re-encode frame
                     mdc_init_qp_update(pcs);
                     // init segment for re-encode frame
