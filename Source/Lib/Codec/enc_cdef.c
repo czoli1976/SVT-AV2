@@ -100,6 +100,7 @@ void svt_aom_cdef_free_shadows(PictureControlSet* pcs) {
     for (int pli = 0; pli < 3; pli++) {
         SVT_FREE(pcs->cdef_shadow_recon[pli]);
         SVT_FREE(pcs->cdef_shadow_src[pli]);
+        SVT_FREE(pcs->cdef_border_lines[pli]);
     }
 }
 
@@ -295,4 +296,118 @@ void svt_av2_cdef_finish(PictureControlSet* pcs) {
 
     // 2. Full joint strength search over the collected per-block distortion.
     av2_cdef_finish(av2cm, (CDEF_PICK_METHOD)cdef_search_ctrls->cdef_pick_method, full_lambda, &ctx);
+}
+
+// Lines kept at each border between two filter block rows: CDEF_VBORDER above it and CDEF_VBORDER below it
+#define CDEF_BORDER_LINES (2 * CDEF_VBORDER)
+
+static int cdef_fb_rows(const AV2_COMMON* cm) {
+    return (cm->mi_params.mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+}
+
+int svt_av2_cdef_rows_init(SequenceControlSet* scs, PictureControlSet* pcs) {
+    AV2_COMMON* cm         = pcs->ppcs->av2_cm;
+    const int   num_planes = av1_num_planes(&scs->seq_header.color_config);
+    const int   rows       = cdef_fb_rows(cm);
+    for (int pli = 0; pli < num_planes; pli++) {
+        int stride, height;
+        cdef_plane_dims(cm, pli, cm->mi_params.mi_cols, cm->mi_params.mi_rows, &stride, &height);
+        const int row_height = 64 >> (pli ? cm->seq_params.subsampling_y : 0);
+        SVT_MALLOC_NO_CHECK(pcs->cdef_border_lines[pli],
+                            sizeof(uint16_t) * (size_t)stride * CDEF_BORDER_LINES * AOMMAX(rows - 1, 1));
+        for (int r = 0; r < rows - 1; r++) {
+            svt_memcpy(&pcs->cdef_border_lines[pli][(size_t)r * CDEF_BORDER_LINES * stride],
+                       &pcs->cdef_shadow_recon[pli][(size_t)((r + 1) * row_height - CDEF_VBORDER) * stride],
+                       sizeof(uint16_t) * stride * CDEF_BORDER_LINES);
+        }
+    }
+    pcs->cdef_next_row = 0;
+    return rows;
+}
+
+// Row setup for av2_cdef_fb_row(): as av2_cdef_init_fb_row(), with the lines saved before any row was filtered
+static void cdef_init_saved_row(AV2_COMMON* const cm, MACROBLOCKD* const xd, CdefBlockInfo* const fb_info,
+                                uint16_t** const linebuf, uint16_t* const src, struct AV2CdefSyncData* const cdef_sync,
+                                int fbr) {
+    (void)cdef_sync;
+    const int num_planes = av2_num_planes(cm);
+    const int rows       = cdef_fb_rows(cm);
+
+    fb_info->frame_boundary[TOP]    = fbr == 0;
+    fb_info->frame_boundary[BOTTOM] = fbr == rows - 1 || MI_SIZE_64X64 * (fbr + 1) == cm->mi_params.mi_rows;
+    fb_info->src                    = src;
+    fb_info->damping                = cm->cdef_info.cdef_damping;
+    fb_info->coeff_shift            = AVMMAX(cm->seq_params.bit_depth - 8, 0);
+    av2_zero(fb_info->dir);
+    av2_zero(fb_info->var);
+    for (int plane = 0; plane < num_planes; plane++) {
+        const size_t stride = ALIGN_POWER_OF_TWO(cm->mi_params.mi_cols << MI_SIZE_LOG2, 4) >>
+            xd->plane[plane].subsampling_x;
+        // The first row has no lines above and the last row none below: they are not read
+        fb_info->top_linebuf[plane] = &linebuf[plane][stride * CDEF_BORDER_LINES * AVMMAX(fbr - 1, 0)];
+        fb_info->bot_linebuf[plane] =
+            &linebuf[plane][stride * (CDEF_BORDER_LINES * AVMMIN(fbr, AVMMAX(rows - 2, 0)) + CDEF_VBORDER)];
+    }
+}
+
+void svt_av2_cdef_rows(SequenceControlSet* scs, PictureControlSet* pcs, void* xd_ptr) {
+    AV2_COMMON*  cm         = pcs->ppcs->av2_cm;
+    const bool   is_16bit   = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
+    const int    num_planes = av1_num_planes(&scs->seq_header.color_config);
+    const int    rows       = cdef_fb_rows(cm);
+    MACROBLOCKD* xd         = (MACROBLOCKD*)xd_ptr;
+
+    PictureBufferDesc* recon_pic;
+    svt_aom_get_recon_pic(pcs, &recon_pic, is_16bit);
+    YV12_BUFFER_CONFIG recon16;
+    cdef_wrap_yv12(&recon16, cm, pcs->cdef_shadow_recon, num_planes, cm->mi_params.mi_cols, cm->mi_params.mi_rows);
+
+    uint16_t* srcbuf               = NULL;
+    uint16_t* colbuf[MAX_MB_PLANE] = {NULL};
+    bool      ready                = false;
+    for (;;) {
+        svt_block_on_mutex(pcs->cdef_search_mutex);
+        const int fbr = pcs->cdef_next_row < rows ? pcs->cdef_next_row++ : rows;
+        svt_release_mutex(pcs->cdef_search_mutex);
+        if (fbr == rows) {
+            break;
+        }
+        if (!ready) {
+            SVT_MALLOC_NO_CHECK(srcbuf, sizeof(*srcbuf) * CDEF_INBUF_SIZE);
+            for (int plane = 0; plane < num_planes; plane++) {
+                const int shift        = plane == AVM_PLANE_Y ? 0 : cm->seq_params.subsampling_x;
+                const int block_height = (CDEF_BLOCKSIZE << (MI_SIZE_LOG2 - shift)) * 2 * CDEF_VBORDER;
+                SVT_MALLOC_NO_CHECK(colbuf[plane], sizeof(*colbuf[plane]) * block_height * CDEF_HBORDER);
+            }
+            cdef_reset_xd(xd, cm, num_planes);
+            av2_setup_dst_planes(xd->plane, &recon16, 0, 0, 0, num_planes, NULL);
+            ready = true;
+        }
+        av2_cdef_fb_row(cm, xd, pcs->cdef_border_lines, colbuf, srcbuf, fbr, cdef_init_saved_row, NULL);
+
+        // Write the filtered row back to the recon
+        for (int pli = 0; pli < num_planes; pli++) {
+            const int is_uv      = pli > 0;
+            const int stride     = recon16.strides[is_uv];
+            const int row_height = 64 >> (pli ? cm->seq_params.subsampling_y : 0);
+            const int y          = fbr * row_height;
+            const int height     = AOMMIN(row_height, recon16.heights[is_uv] - y);
+            const int rec_stride = recon_pic->stride[pli];
+            const int store_w    = AOMMIN(stride, rec_stride);
+            uint16_t* src16      = &recon16.buffers[pli][(size_t)y * stride];
+            if (is_16bit) {
+                uint16_t* rec = (uint16_t*)recon_pic->buffer[pli] + (size_t)y * rec_stride;
+                for (int r = 0; r < height; r++) {
+                    svt_memcpy(&rec[(size_t)r * rec_stride], &src16[(size_t)r * stride], sizeof(uint16_t) * store_w);
+                }
+            } else {
+                svt_convert_16bit_to_8bit(
+                    src16, stride, recon_pic->buffer[pli] + (size_t)y * rec_stride, rec_stride, store_w, height);
+            }
+        }
+    }
+    SVT_FREE(srcbuf);
+    for (int plane = 0; plane < num_planes; plane++) {
+        SVT_FREE(colbuf[plane]);
+    }
 }

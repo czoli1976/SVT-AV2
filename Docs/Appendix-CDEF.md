@@ -177,14 +177,17 @@ The steps for a picture are:
       for 8-bit and 48 for 10-bit.
     - It writes `cdef_strength` into the mode info of each 64x64 block and
       fills `cm->cdef_info`.
-3. **Apply.** `enc_cdef.c: svt_av2_cdef_frame()` applies CDEF to the recon copy
-   with `cdef.c: av2_cdef_frame()` and writes it back to the recon. This
-   happens only when at least one strength is non-zero and the CDEF output is
+3. **Apply.** The same thread saves the unfiltered lines around the borders of
+   the 64-line rows (`enc_cdef.c: svt_av2_cdef_rows_init()`) and posts filter
+   tasks to the CDEF threads. Each takes the next row, applies CDEF to the
+   recon copy with `cdef.c: av2_cdef_fb_row()` and writes it back to the recon
+   (`svt_av2_cdef_rows()`), until no rows are left. With one CDEF thread or
+   segment, `svt_av2_cdef_frame()` does it in one go. This happens only when at least one strength is non-zero and the CDEF output is
    read: the picture is a reference, a later in-loop filter search reads it
    (CCSO is enabled for the picture, loop restoration is on for the picture,
    or the sequence enables GDF), TIP direct output is possible, or recon
    output or statistics are requested.
-4. CCSO runs next (see the CCSO appendix). The shadows are then freed, the
+4. In the last filter task, CCSO runs next (see the CCSO appendix). The shadows are then freed, the
    post-CDEF stripe boundaries for loop restoration and GDF are saved, and one
    restoration task is posted per restoration segment.
 

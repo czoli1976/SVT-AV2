@@ -552,8 +552,11 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
                                                                (1 + allow_recode)); // input to MD from MDC
     scs->enc_dec_fifo_init_count = MIN(max_fifo,
                                        scs->picture_control_set_pool_init_count_child); // TODO: Add DLF segments
-    scs->dlf_fifo_init_count     = MIN(
-        max_fifo, scs->picture_control_set_pool_init_count_child * tot_cdef_segs); // input to CDEF from DLF
+    // Input to CDEF from DLF. The CDEF threads also post their filter tasks here, one for each segment at most and only
+    // when the search of the picture is done: with these objects they never wait for a free one
+    scs->dlf_fifo_init_count  = lp == PARALLEL_LEVEL_1
+         ? MIN(max_fifo, scs->picture_control_set_pool_init_count_child * tot_cdef_segs)
+         : scs->picture_control_set_pool_init_count_child * (tot_cdef_segs + 1);
     scs->cdef_fifo_init_count = MIN(
         max_fifo, scs->picture_control_set_pool_init_count_child * tot_rest_segs); // input to rest from CDEF
     scs->rest_fifo_init_count = MIN(
@@ -1854,7 +1857,7 @@ SVT_API SvtErrorType svt_av2_enc_init(SvtComponentType* svt_enc_component) {
         SVT_NEW(enc_handle_ptr->dlf_results_resource_ptr,
                 svt_system_resource_ctor,
                 scs->dlf_fifo_init_count,
-                scs->dlf_process_init_count,
+                scs->dlf_process_init_count + scs->cdef_process_init_count,
                 scs->cdef_process_init_count,
                 dlf_results_creator,
                 &delf_result_init_data,

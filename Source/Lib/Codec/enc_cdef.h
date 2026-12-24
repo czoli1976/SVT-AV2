@@ -28,6 +28,9 @@ void  svt_aom_cdef_xd_free(void* xd);
 void svt_av2_cdef_search(struct SequenceControlSet* scs, PictureControlSet* pcs, uint32_t segment_index, void* xd);
 void svt_av2_cdef_finish(PictureControlSet* pcs);
 void svt_av2_cdef_frame(struct SequenceControlSet* scs, PictureControlSet* pcs, void* xd);
+// The same filter on several threads: save the unfiltered border lines once, then filter the rows in any order
+int  svt_av2_cdef_rows_init(struct SequenceControlSet* scs, PictureControlSet* pcs);
+void svt_av2_cdef_rows(struct SequenceControlSet* scs, PictureControlSet* pcs, void* xd);
 #ifdef __cplusplus
 }
 #endif
