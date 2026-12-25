@@ -838,7 +838,8 @@ void av2_fill_sequence_header_defaults(SequenceHeader* p, SequenceControlSet* sc
     }
 }
 
-void av2_set_seq_tile_info(SequenceHeader* seq_params, int frame_width, int frame_height);
+void av2_set_seq_tile_info(SequenceHeader* seq_params, const SequenceControlSet* scs, int frame_width,
+                           int frame_height);
 
 static void av2_fill_common_from_svt2(AV2_COMMON* cm, PictureParentControlSet* ppcs, SequenceControlSet* scs) {
     //memset(cm, 0, sizeof(*cm));
@@ -880,9 +881,9 @@ static void av2_fill_common_from_svt2(AV2_COMMON* cm, PictureParentControlSet* p
     /* Multi-frame header: single stream */
     cm->cur_mfh_id = 0;
 
-    /* Tile grid: 1×1 — populate both seq_params.tile_params (for reuse check
+    /* Tile grid: populate both seq_params.tile_params (for reuse check
      * in write_tile_info) and cm->tiles (for write_tile_indices / tile data). */
-    av2_set_seq_tile_info(&cm->seq_params, cm->width, cm->height);
+    av2_set_seq_tile_info(&cm->seq_params, scs, cm->width, cm->height);
     cm->tiles = cm->seq_params.tile_params.tile_info;
 
     /* Quantisation */

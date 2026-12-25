@@ -74,6 +74,7 @@ set(arch_neutral_files
     MultiviewPacketTest.cc
     PicBufferDescPoolTest.cc
     SingleThreadKernelDispatcherTest.cc
+    TileLayoutTest.cc
     TestEnv.c
     acm_random.h
     random.h

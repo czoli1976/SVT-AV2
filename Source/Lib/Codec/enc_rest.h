@@ -55,6 +55,7 @@ struct Av1Common;
 
 void svt_av2_loop_restoration_save_boundary_lines(const Yv12BufferConfig* frame, struct Av1Common* cm,
                                                   int32_t after_cdef);
+int32_t svt_av2_count_lr_stripes(const struct Av1Common* cm, int32_t mi_rows);
 
 #ifdef __cplusplus
 } // extern "C"

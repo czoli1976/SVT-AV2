@@ -69,9 +69,7 @@ static RefCntBuffer* gdf_enter_shadow(AV2_COMMON* av2cm, YV12_BUFFER_CONFIG* gdf
 // uint8_t*/no count vs uint16_t*/num_stripes) — same technique as LR's lr_bridge_boundaries,
 // luma-only (plane 0) since GDF only filters luma.
 static void gdf_bridge_boundaries(AV2_COMMON* av2cm, PictureControlSet* pcs, bool is_16bit) {
-    const int                             mi_rows     = av2cm->mi_params.mi_rows;
-    const int                             ext_h       = RESTORATION_UNIT_OFFSET + (mi_rows << MI_SIZE_LOG2);
-    const int                             num_stripes = (ext_h + 63) / 64;
+    const int num_stripes = svt_av2_count_lr_stripes(pcs->ppcs->av1_cm, av2cm->mi_params.mi_rows);
     const Sv1RestorationStripeBoundaries* av1b        = &pcs->rst_info[0].boundaries;
     RestorationStripeBoundaries*          av2b        = &av2cm->rst_info[0].boundaries;
     const int                             stride      = av1b->stripe_boundary_stride;
