@@ -196,6 +196,24 @@ EncodeCase MakeRaMultiMiniGopEosCase() {
     return test_case;
 }
 
+EncodeCase MakeAllIntraCase() {
+    EncodeCase test_case = MakeStressCase("AllIntraFast",
+                                          RANDOM_ACCESS,
+                                          3,
+                                          0,
+                                          9,
+                                          SVT_AV2_RC_MODE_CQP_OR_CRF,
+                                          0,
+                                          false,
+                                          0,
+                                          0,
+                                          false,
+                                          0,
+                                          true);
+    test_case.intra_period_length = 0;
+    return test_case;
+}
+
 void ConfigureEncoder(EncoderInstance *encoder, PredStructure pred_structure,
                       uint32_t level_of_parallelism, bool recon_enabled = false,
                       const EncodeCase *encode_case = nullptr,
@@ -1495,7 +1513,7 @@ INSTANTIATE_TEST_SUITE_P(
                       MakeStressCase("RaHl4FastScreenContent", RANDOM_ACCESS, 7,
                                      4, 11, SVT_AV2_RC_MODE_CQP_OR_CRF, 0,
                                      false, 0, 1, false, 0, true),
-                      MakeRaMultiMiniGopEosCase(),
+                      MakeRaMultiMiniGopEosCase(), MakeAllIntraCase(),
                       MakeStressCase("LowDelayHl3FastDelayedDrain", LOW_DELAY,
                                      17, 3, 11, SVT_AV2_RC_MODE_CQP_OR_CRF, 0,
                                      false, 0, 0, false, 0, false)),
