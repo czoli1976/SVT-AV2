@@ -130,7 +130,7 @@ differences are listed in [2.4](#24-formats-profiles-and-levels).
 | Tool                                               | Spec      | Enable flag                      | Status | Presets | Notes                                          | Doc                                          |
 | -------------------------------------------------- | --------- | -------------------------------- | ------ | ------- | ---------------------------------------------- | -------------------------------------------- |
 | AV2 coefficient coding (EOB, BOB, region contexts) | 5.20.7.27 | always on                        | Yes    | MRS-M5  |                                                | [Entropy coding](Appendix-Entropy-Coding.md) |
-| CDF averaging                                      | 5.4.8     | `enable_avg_cdf`, `avg_cdf_type` | Yes    | MRS-M5  | Type 0 (primary and secondary reference CDFs). | [Entropy coding](Appendix-Entropy-Coding.md) |
+| CDF averaging                                      | 5.4.8     | `enable_avg_cdf`, `avg_cdf_type` | Yes    | MRS-M5  | Type 0 (references), type 1 (several tiles).   | [Entropy coding](Appendix-Entropy-Coding.md) |
 
 ### 1.7 In-loop filters
 

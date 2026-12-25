@@ -14,6 +14,7 @@
 #include <vector>
 #include "gtest/gtest.h"
 #include "avm_compat/av2/common/av2_common_int.h"
+#include "avm_compat/av2/common/entropymode.h"
 #include "avm_compat/av2/common/tile_common.h"
 
 namespace {
@@ -113,6 +114,41 @@ TEST(TileLayoutTest, CommonSizes) {
                   e.rows)
             << e.height;
     }
+}
+
+// The average of 8 tiles must cover every table that the shift covers, also
+// when the tiles differ
+TEST(TileCdfTest, AverageCoversEveryTable) {
+    const size_t size = sizeof(FRAME_CONTEXT) / sizeof(uint16_t);
+    std::vector<uint16_t> tile[8], shifted(size), sum(size);
+    for (int t = 0; t < 8; t++) {
+        for (size_t i = 0; i < size; i++) {
+            tile[t].push_back(
+                (uint16_t)(((i * 2654435761u + t * 7919u) >> 7 & 32767) | 8));
+        }
+    }
+    const auto ctx = [](std::vector<uint16_t> &v) {
+        return reinterpret_cast<FRAME_CONTEXT *>(v.data());
+    };
+    shifted = tile[0];
+    svt_av2_shift_cdf_symbols(ctx(shifted), 3);
+    sum = shifted;
+    for (int t = 1; t < 8; t++) {
+        svt_av2_cumulative_avg_cdf_symbols(ctx(sum), ctx(tile[t]), 3);
+    }
+    size_t averaged = 0;
+    for (size_t i = 0; i < size; i++) {
+        uint16_t expected = tile[0][i];
+        if (shifted[i] != tile[0][i]) {
+            averaged++;
+            expected = 0;
+            for (int t = 0; t < 8; t++) {
+                expected += tile[t][i] >> 3;
+            }
+        }
+        ASSERT_EQ(sum[i], expected) << "entry " << i;
+    }
+    EXPECT_GT(averaged, size / 2);
 }
 
 }  // namespace
