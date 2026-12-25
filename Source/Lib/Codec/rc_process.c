@@ -612,6 +612,9 @@ static void rc_process_packetization_feedback(PictureParentControlSet* ppcs,
         if (scs->static_config.max_bit_rate) {
             svt_av2_coded_frames_stat_calc(ppcs);
         }
+    } else if (scs->static_config.rtc) {
+        svt_av2_rc_postencode_update_rtc(ppcs);
+        svt_aom_update_rc_counts(ppcs);
     } else {
         if (scs->static_config.gop_constraint_rc) {
             svt_av2_rc_postencode_update_gop_const(ppcs);
@@ -709,6 +712,8 @@ SvtErrorType svt_aom_rate_control_kernel_iter(void* context) {
                 if (scs->enc_ctx->rc_cfg.mode == AOM_Q) {
                     svt_av2_rc_calc_qindex_crf_cqp(pcs, scs);
                     svt_aom_setup_segmentation(pcs, scs);
+                } else if (scs->static_config.rtc) {
+                    svt_av2_rc_calc_qindex_rtc(pcs, scs);
                 } else {
                     svt_av2_rc_process_rate_allocation(pcs, scs);
                     svt_av2_rc_calc_qindex_rate_control(pcs, scs);

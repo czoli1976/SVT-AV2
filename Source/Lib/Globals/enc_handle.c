@@ -625,10 +625,15 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
         scs->total_process_init_count += (scs->tpl_disp_process_init_count = clamp(6, 1, max_tpl_proc));
         scs->total_process_init_count += (scs->mode_decision_configuration_process_init_count = clamp(
                                               2, 1, max_mdc_proc));
-        scs->total_process_init_count += (scs->enc_dec_process_init_count = clamp(
-                                              scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 6 : 4,
-                                              scs->picture_control_set_pool_init_count_child,
-                                              max_md_proc));
+        // Real-time encoding codes one picture at a time, and its delay depends on the threads: each level gives
+        // the same number at every resolution (3 at level 2)
+        uint32_t enc_dec_processes = scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 6 : 4;
+        if (scs->static_config.rtc) {
+            enc_dec_processes = lp <= PARALLEL_LEVEL_3 ? 4 : lp <= PARALLEL_LEVEL_4 ? 6 : 8;
+        }
+        scs->total_process_init_count +=
+            (scs->enc_dec_process_init_count = clamp(
+                 enc_dec_processes, scs->picture_control_set_pool_init_count_child, max_md_proc));
         scs->total_process_init_count += (scs->entropy_coding_process_init_count = clamp(2, 1, max_ec_proc));
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(2, 1, max_dlf_proc));
         scs->total_process_init_count += (scs->cdef_process_init_count = clamp(6, 1, max_cdef_proc));
@@ -2575,6 +2580,10 @@ static void tf_ld_controls(SequenceControlSet* scs, uint8_t tf_level) {
     scs->tf_params_per_type[0].enable_8x8_pred = 0;
     scs->tf_params_per_type[1].enable_8x8_pred = 0;
     scs->tf_params_per_type[2].enable_8x8_pred = 0;
+    // LD TF runs no ME, so tf_get_block() must not read ME results
+    for (int i = 0; i < 3; i++) {
+        scs->tf_params_per_type[i].use_pred_64x64_only_th = (uint8_t)~0;
+    }
 }
 
 void tf_controls(SequenceControlSet* scs, uint8_t tf_level) {
@@ -4111,7 +4120,7 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     if (scs->static_config.pass == ENC_SINGLE_PASS && scs->static_config.rtc) {
         if (scs->static_config.enc_mode < ENC_M7) {
             scs->static_config.enc_mode = ENC_M7;
-            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M13);
+            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M12);
         }
     }
     scs->static_config.tune                = config_struct->tune;
@@ -5059,7 +5068,10 @@ static SvtErrorType validate_on_the_fly_settings(SvtBufferHeaderType* input_ptr,
         }
         if (node->node_type == RES_CHANGE_EVENT) {
             SvtAv2InputPicDef* node_data = (SvtAv2InputPicDef*)node->data;
-            if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
+            if (scs->static_config.rtc) {
+                SVT_ERROR("Resolution change on the fly is not supported in RTC mode. Restart the encoder instead\n");
+                return SVT_ErrorBadParameter;
+            } else if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
                 SVT_ERROR("Resolution change on the fly not supported for non key frames\n");
                 return SVT_ErrorBadParameter;
             } else if ((node_data->input_luma_height > scs->max_initial_input_luma_height) ||
