@@ -184,6 +184,8 @@ typedef struct PictureControlSet {
     SvtColorFormat   color_format;
     EncDecSegments** enc_dec_segment_ctrl;
     uint16_t         enc_dec_coded_sb_count;
+    // Changes when the rate tables that the threads keep for the picture have to be filled again
+    uint32_t md_rates_id;
 
     // Entropy Process Rows
     EntropyTileInfo** ec_info;

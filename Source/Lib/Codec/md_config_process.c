@@ -982,6 +982,7 @@ SvtErrorType svt_aom_mode_decision_configuration_kernel_iter(void* context) {
         if (pcs->md_dlk_rd) {
             svt_av2_dlf_init_for_md(pcs);
         }
+        ++pcs->md_rates_id;
         // Post the results to the MD processes
         uint16_t tg_count = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
         for (uint16_t tile_group_idx = 0; tile_group_idx < tg_count; tile_group_idx++) {

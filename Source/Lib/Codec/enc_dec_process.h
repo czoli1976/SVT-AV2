@@ -76,6 +76,9 @@ typedef struct EncDecContext {
 
     uint16_t tile_group_index;
     uint16_t tile_index;
+    // Picture that the rate tables of this thread were filled for
+    const PictureControlSet* rates_pcs;
+    uint32_t                 rates_id;
     uint32_t coded_sb_count;
 } EncDecContext;
 
