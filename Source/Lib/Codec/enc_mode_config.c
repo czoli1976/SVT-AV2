@@ -2164,11 +2164,8 @@ void svt_aom_sig_deriv_multi_processes_allintra(SequenceControlSet* scs, Picture
                 cdef_search_level = 3;
             } else if (enc_mode <= ENC_M5) {
                 cdef_search_level = 5;
-            } else if (enc_mode <= ENC_M6) {
-                cdef_search_level = 7;
             } else {
-                // For fd1/fd2, disable CDEF search if fd0 uses level 9 or 0
-                cdef_search_level = 9;
+                cdef_search_level = 7;
             }
         } else {
             if (enc_mode <= ENC_M3) {
