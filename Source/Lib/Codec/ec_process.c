@@ -500,6 +500,17 @@ static void set_tile_signals(PictureControlSet* pcs, uint16_t tile_cnt) {
     tiles->tile_size_bytes_minus_1 = max_value >> 24 ? 3 : max_value >> 16 ? 2 : max_value >> 8 ? 1 : 0;
 }
 
+// Average the CDFs of the first 2, 4 or 8 tiles into the context of the first one, which is no longer needed
+static FRAME_CONTEXT* average_tile_cdfs(PictureControlSet* pcs, uint16_t tile_cnt) {
+    const unsigned int tiles_log2 = AVMMIN(get_msb(tile_cnt), 3);
+    FRAME_CONTEXT*     fc         = pcs->ec_info[0]->ec->fc;
+    svt_av2_shift_cdf_symbols(fc, tiles_log2);
+    for (uint16_t tile_idx = 1; tile_idx < (1 << tiles_log2); tile_idx++) {
+        svt_av2_cumulative_avg_cdf_symbols(fc, pcs->ec_info[tile_idx]->ec->fc, tiles_log2);
+    }
+    return fc;
+}
+
 /* Entropy Coding */
 
 /*********************************************************************************
@@ -635,10 +646,13 @@ SvtErrorType svt_aom_entropy_coding_kernel_iter(void* context) {
             }
 
             if (tip_selected <= 0) {
-                for (uint16_t tile = 0; tile < tile_cnt; ++tile) {
-                    svt_av2_reset_cdf_symbol_counters(pcs->ec_info[tile]->ec->fc);
+                if (tile_cnt > 1 && av2cm->seq_params.enable_avg_cdf && av2cm->seq_params.avg_cdf_type) {
+                    av2cm->fc = average_tile_cdfs(pcs, tile_cnt);
+                } else {
+                    av2cm->fc = pcs->ec_info[av2cm->tiles.context_update_tile_id]->ec->fc;
                 }
-                av2cm->fc = pcs->ec_info[av2cm->tiles.context_update_tile_id]->ec->fc;
+                // Scales the counters, so it has to follow the averaging
+                svt_av2_reset_cdf_symbol_counters(av2cm->fc);
             }
             if (svt_aom_pic_is_ref(ppcs) && ppcs->ref_pic_wrapper) {
                 ReferenceObject* ref = ppcs->ref_pic_wrapper->object_ptr;

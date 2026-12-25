@@ -699,6 +699,9 @@ static INLINE int16_t av2_drl_ctx(int16_t mode_ctx) {
 
 // Divide (or shift) certain tile's CDFs by the total number of allowed tiles.
 void svt_av2_shift_cdf_symbols(FRAME_CONTEXT* ctx_ptr, unsigned int total_tiles_log2);
+// Add the CDFs of a tile, divided by the number of averaged tiles.
+void svt_av2_cumulative_avg_cdf_symbols(FRAME_CONTEXT* ctx_ptr, const FRAME_CONTEXT* ctx_tile,
+                                        unsigned int total_tiles_log2);
 
 void svt_av2_avg_cdf_symbols(FRAME_CONTEXT* ctx_left, FRAME_CONTEXT* ctx_tr, int wt_left, int wt_tr);
 

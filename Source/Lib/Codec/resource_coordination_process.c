@@ -738,7 +738,8 @@ void av2_fill_sequence_header_defaults(SequenceHeader* p, SequenceControlSet* sc
 
     p->enable_avg_cdf = svt_aom_get_avg_cdf_level((EncMode)scs->static_config.enc_mode);
     p->avg_cdf_type   = 0;
-    if (p->single_picture_header_flag) {
+    // Several tiles: average their CDFs after each picture, as libavm
+    if (p->single_picture_header_flag || scs->static_config.tile_columns || scs->static_config.tile_rows) {
         p->enable_avg_cdf = 1;
         p->avg_cdf_type   = 1;
     }
