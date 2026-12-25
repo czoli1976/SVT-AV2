@@ -21,6 +21,7 @@
 #include "md_config_process.h"
 #include "enc_mode_config.h"
 #include "avm_compat/av2/common/gdf.h"
+#include "avm_compat/av2/common/tile_common.h"
 #include "avm_compat/avm_scale/yv12config.h"
 #include "svt_malloc.h"
 #include "enc_ccso.h"
@@ -208,6 +209,7 @@ static void picture_control_set_dctor(Ptr p) {
     SVT_FREE_ARRAY(obj->warp_param_bank_array);
     SVT_DESTROY_MUTEX(obj->entropy_coding_pic_mutex);
     SVT_DESTROY_MUTEX(obj->intra_mutex);
+    SVT_DESTROY_MUTEX(obj->enc_dec_sched_mutex);
     SVT_DESTROY_MUTEX(obj->cdef_search_mutex);
     SVT_DESTROY_MUTEX(obj->rest_search_mutex);
 }
@@ -929,6 +931,7 @@ static SvtErrorType picture_control_set_ctor(PictureControlSet* object_ptr, Ptr 
     SVT_CREATE_MUTEX(object_ptr->entropy_coding_pic_mutex);
 
     SVT_CREATE_MUTEX(object_ptr->intra_mutex);
+    SVT_CREATE_MUTEX(object_ptr->enc_dec_sched_mutex);
 
     SVT_CREATE_MUTEX(object_ptr->cdef_search_mutex);
 
@@ -1278,6 +1281,13 @@ static SvtErrorType picture_parent_control_set_ctor(PictureParentControlSet* obj
     object_ptr->log2_tile_rows = init_data_ptr->log2_tile_rows;
     object_ptr->log2_tile_cols = init_data_ptr->log2_tile_cols;
     object_ptr->log2_sb_size   = init_data_ptr->log2_sb_size;
+    svt_av2_set_uniform_tiles(&object_ptr->av2_cm->tiles,
+                              object_ptr->av1_cm->mi_rows,
+                              object_ptr->av1_cm->mi_cols,
+                              object_ptr->log2_sb_size,
+                              object_ptr->log2_sb_size,
+                              object_ptr->log2_tile_cols,
+                              object_ptr->log2_tile_rows);
     svt_aom_set_tile_info(object_ptr);
     SVT_MALLOC_ARRAY(object_ptr->tile_group_info,
                      (object_ptr->av1_cm->tiles_info.tile_rows * object_ptr->av1_cm->tiles_info.tile_cols));

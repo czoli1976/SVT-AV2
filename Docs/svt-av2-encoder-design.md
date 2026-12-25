@@ -183,7 +183,10 @@ SVT-AV2 parallelizes at three levels:
   threads take from a shared queue (`set_segments_numbers()` in `enc_handle.c`).
   Mode decision processes superblocks in diagonal waves, because a superblock
   depends on its left, top and top-right neighbors (Figure 1).
-- **Tiles.** Entropy coding runs one task per tile.
+- **Tiles.** Entropy coding runs one task per tile. From `--lp 2`, mode
+  decision has a separate wave in each tile. A thread that needs work takes it
+  from the tile with the most superblocks left (`assign_tile_group_segments()`
+  in `enc_dec_process.c`).
 
 ![image5](./img/image5.png)
 

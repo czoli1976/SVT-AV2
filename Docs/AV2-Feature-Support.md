@@ -197,7 +197,7 @@ searched but were not selected on the test clips. No other OBU type is emitted.
 | Reference picture resampling, frame size changes                  | 5.18.4     | No     | `--resize-mode`, `--frame-resz-*` and a forced maximum frame size larger than the source are rejected. |
 | Bridge frames                                                     | 5.18.4.2   | No     |                                                                                                        |
 | Cropping window                                                   | 5.4.1      | No     |                                                                                                        |
-| Tiles, uniform spacing (`--tile-rows`, `--tile-columns`)          | 5.18.7.2   | Yes    | Defined per frame; sequence-level tile info is not used.                                               |
+| Tiles, uniform spacing (`--tile-rows`, `--tile-columns`)          | 5.18.7.2   | Yes    | One layout for the sequence, in the sequence header. AV2 moves the edges to whole superblocks.         |
 | `disable_loopfilters_across_tiles`                                | 5.4.10     | No     |                                                                                                        |
 | Temporal layers (`obu_tlayer_id`, dependency maps)                | 5.4.1      | No     | The hierarchical GOP is internal; every OBU has temporal layer 0.                                      |
 | Embedded layers (spatial, quality, auxiliary)                     | 5.4.1      | No     | Multi-view coding codes its views as embedded layers (see below).                                      |

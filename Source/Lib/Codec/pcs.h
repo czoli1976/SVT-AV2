@@ -184,12 +184,13 @@ typedef struct PictureControlSet {
     SvtColorFormat   color_format;
     EncDecSegments** enc_dec_segment_ctrl;
     uint16_t         enc_dec_coded_sb_count;
+    // Several tile groups: hands the segments that can start to the threads
+    Handle enc_dec_sched_mutex;
 
     // Entropy Process Rows
     EntropyTileInfo** ec_info;
     Handle            entropy_coding_pic_mutex;
     bool              entropy_coding_pic_reset_flag;
-    uint8_t           tile_size_bytes_minus_1;
     Handle            intra_mutex;
     uint32_t          intra_coded_area;
     uint64_t          inter_coded_area;
@@ -387,9 +388,6 @@ typedef struct PictureControlSet {
     PictureBufferDesc* temp_lf_recon_pic_16bit;
 
     Sv1RestorationInfo rst_info[MAX_PLANES];
-    // rst_end_stripe[i] is one more than the index of the bottom stripe
-    // for tile row i.
-    int32_t  rst_end_stripe[MAX_TILE_ROWS];
     uint8_t  ref_intra_percentage;
     uint8_t  ref_skip_percentage;
     int16_t  ref_hp_percentage;

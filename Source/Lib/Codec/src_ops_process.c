@@ -1363,8 +1363,9 @@ static void init_tpl_segments(SequenceControlSet* scs, PictureParentControlSet* 
 
         const int tile_cols       = pcs->av1_cm->tiles_info.tile_cols;
         const int tile_rows       = pcs->av1_cm->tiles_info.tile_rows;
-        uint8_t   tile_group_cols = MIN(tile_cols, scs->tile_group_col_count_array);
-        uint8_t   tile_group_rows = MIN(tile_rows, scs->tile_group_row_count_array);
+        // TPL works on the frame, not on its tiles: one group
+        const uint8_t tile_group_cols = 1;
+        const uint8_t tile_group_rows = 1;
 
         // Valid when only one tile used
         // TPL segments + tiles (not working)
