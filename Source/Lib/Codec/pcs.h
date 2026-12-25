@@ -216,6 +216,10 @@ typedef struct PictureControlSet {
     Byte         cdef_input_source[3]; // Input video
     uint16_t*    cdef_shadow_recon[3];
     uint16_t*    cdef_shadow_src[3];
+    // CDEF filter on several threads: unfiltered lines around the filter block row borders, next row and tasks left
+    uint16_t*    cdef_border_lines[3];
+    int32_t      cdef_next_row;
+    uint32_t     cdef_apply_tasks_left;
     uint16_t*    ccso_ext_rec_y;
     uint8_t*     ccso_ext_rec_y8; // the one of 8-bit encodes
     CcsoCtx      ccso_ctx; // persistent CCSO search state, grown on demand
