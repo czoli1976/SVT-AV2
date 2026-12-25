@@ -178,135 +178,25 @@ SvtErrorType svt_aom_entropy_coder_ctor(EntropyCoder* ec, uint32_t buffer_size) 
 
 /***************************************************************************************/
 
-void svt_aom_get_tile_limits(PictureParentControlSet* pcs) {
-    Av1Common* cm = pcs->av1_cm;
-
-    //int32_t mi_cols                  = ALIGN_POWER_OF_TWO(cm->mi_cols, pcs->log2_sb_size);
-    //int32_t mi_rows                  = ALIGN_POWER_OF_TWO(cm->mi_rows, pcs->log2_sb_size);
-    //int32_t sb_cols                  = mi_cols >> pcs->log2_sb_size;
-    //int32_t sb_rows                  = mi_rows >> pcs->log2_sb_size;
-    int32_t sb_size_log2             = pcs->log2_sb_size + MI_SIZE_LOG2;
-    cm->tiles_info.max_tile_width_sb = MAX_TILE_WIDTH >> sb_size_log2;
-    //int32_t max_tile_area_sb         = MAX_TILE_AREA >> (2 * sb_size_log2);
-
-    cm->tiles_info.min_log2_tile_cols = 0; //tile_log2(cm->tiles_info.max_tile_width_sb, sb_cols);
-    cm->tiles_info.max_log2_tile_cols = 0; //tile_log2(1, AOMMIN(sb_cols, MAX_TILE_COLS));
-    cm->tiles_info.max_log2_tile_rows = 0; //tile_log2(1, AOMMIN(sb_rows, MAX_TILE_ROWS));
-    cm->tiles_info.min_log2_tile_rows = 0; // CHKN Tiles
-    cm->tiles_info.min_log2_tiles     = 0; //tile_log2(max_tile_area_sb, sb_cols * sb_rows);
-    cm->tiles_info.min_log2_tiles     = AOMMAX(cm->tiles_info.min_log2_tiles, cm->tiles_info.min_log2_tile_cols);
-}
-
-void svt_aom_calculate_tile_cols(PictureParentControlSet* pcs) {
-    Av1Common* const cm = pcs->av1_cm;
-
-    const int mi_cols      = ALIGN_POWER_OF_TWO(cm->mi_cols, pcs->log2_sb_size);
-    const int mi_rows      = ALIGN_POWER_OF_TWO(cm->mi_rows, pcs->log2_sb_size);
-    const int sb_cols      = mi_cols >> pcs->log2_sb_size;
-    const int sb_rows      = mi_rows >> pcs->log2_sb_size;
-    const int sb_size_log2 = pcs->log2_sb_size;
-
-    if (cm->tiles_info.uniform_tile_spacing_flag) {
-        int size_sb = ALIGN_POWER_OF_TWO(sb_cols, cm->log2_tile_cols);
-        size_sb >>= cm->log2_tile_cols;
-        assert(size_sb > 0);
-        int i = 0;
-        for (int start_sb = 0; start_sb < sb_cols; i++) {
-            cm->tiles_info.tile_col_start_mi[i] = start_sb << sb_size_log2;
-            start_sb += size_sb;
-        }
-        cm->tiles_info.tile_cols            = i;
-        cm->tiles_info.tile_col_start_mi[i] = sb_cols << sb_size_log2;
-        cm->tiles_info.min_log2_tile_rows   = AOMMAX(cm->tiles_info.min_log2_tiles - cm->log2_tile_cols, 0);
-        cm->tiles_info.max_tile_height_sb   = sb_rows >> cm->tiles_info.min_log2_tile_rows;
-
-        cm->tile_width = size_sb << pcs->log2_sb_size;
-        cm->tile_width = AOMMIN(cm->tile_width, cm->mi_cols);
-    } else {
-        int max_tile_area_sb = (sb_rows * sb_cols);
-        int widest_tile_sb   = 1;
-        cm->log2_tile_cols   = tile_log2(1, cm->tiles_info.tile_cols);
-        for (int i = 0; i < cm->tiles_info.tile_cols; i++) {
-            int size_sb = (cm->tiles_info.tile_col_start_mi[i + 1] - cm->tiles_info.tile_col_start_mi[i]) >>
-                sb_size_log2;
-            widest_tile_sb = AOMMAX(widest_tile_sb, size_sb);
-        }
-        if (cm->tiles_info.min_log2_tiles) {
-            max_tile_area_sb >>= (cm->tiles_info.min_log2_tiles + 1);
-        }
-
-        cm->tiles_info.max_tile_height_sb = AOMMAX(max_tile_area_sb / widest_tile_sb, 1);
-    }
-}
-
-void svt_aom_calculate_tile_rows(PictureParentControlSet* pcs) {
-    Av1Common* const cm = pcs->av1_cm;
-
-    int mi_rows      = ALIGN_POWER_OF_TWO(cm->mi_rows, pcs->log2_sb_size);
-    int sb_rows      = mi_rows >> pcs->log2_sb_size;
-    int sb_size_log2 = pcs->log2_sb_size;
-
-    if (cm->tiles_info.uniform_tile_spacing_flag) {
-        int size_sb = ALIGN_POWER_OF_TWO(sb_rows, cm->log2_tile_rows);
-        size_sb >>= cm->log2_tile_rows;
-        assert(size_sb > 0);
-        int i = 0;
-        for (int start_sb = 0; start_sb < sb_rows; i++) {
-            cm->tiles_info.tile_row_start_mi[i] = start_sb << sb_size_log2;
-            start_sb += size_sb;
-        }
-        cm->tiles_info.tile_rows            = i;
-        cm->tiles_info.tile_row_start_mi[i] = sb_rows << sb_size_log2;
-
-        cm->tile_height = size_sb << pcs->log2_sb_size;
-        cm->tile_height = AOMMIN(cm->tile_height, cm->mi_rows);
-    } else {
-        cm->log2_tile_rows = tile_log2(1, cm->tiles_info.tile_rows);
-    }
-}
-
+// Fill the AV1-style tile description, in mode info units, from the AV2 tile layout of the frame
 void svt_aom_set_tile_info(PictureParentControlSet* pcs) {
-    /*  Tiling algorithm:
-        input : log2_tile_count ==> tile_count = 1<<log2_tile_count
+    const CommonTileParams* const tiles      = &pcs->av2_cm->tiles;
+    Av1Common* const              cm         = pcs->av1_cm;
+    TilesInfo* const              tiles_info = &cm->tiles_info;
 
-        step1) compute pic_size_in_sb
-        step2) then round up to the closed n.tile_count.
-        step3) tile_size = rounded_pic_size_in_sb / tile_count.
-        step4) we fill tiles of size tile_size until we reach the end of the pic
-
-        Note that: the last tile could have smaller size, and the final number
-        of tiles could be less than tile_count
-     */
-
-    Av1Common* cm = pcs->av1_cm;
-    //to connect later if non uniform tile spacing is needed.
-
-    svt_aom_get_tile_limits(pcs);
-
-    // configure tile columns
-    cm->tiles_info.uniform_tile_spacing_flag = 1;
-    cm->log2_tile_cols                       = AOMMAX(pcs->log2_tile_cols, cm->tiles_info.min_log2_tile_cols);
-    cm->log2_tile_cols                       = AOMMIN(cm->log2_tile_cols, cm->tiles_info.max_log2_tile_cols);
-
-    svt_aom_calculate_tile_cols(pcs);
-
-    // configure tile rows
-    if (cm->tiles_info.uniform_tile_spacing_flag) {
-        cm->log2_tile_rows = AOMMAX(pcs->log2_tile_rows, cm->tiles_info.min_log2_tile_rows);
-        cm->log2_tile_rows = AOMMIN(cm->log2_tile_rows, cm->tiles_info.max_log2_tile_rows);
-    } else {
-        int       i            = 0;
-        const int mi_rows      = ALIGN_POWER_OF_TWO(cm->mi_rows, pcs->log2_sb_size);
-        const int sb_rows      = mi_rows >> pcs->log2_sb_size;
-        const int sb_size_log2 = pcs->log2_sb_size;
-        for (int start_sb = 0; start_sb < sb_rows && i < MAX_TILE_ROWS; i++) {
-            cm->tiles_info.tile_row_start_mi[i] = start_sb << sb_size_log2;
-            start_sb += cm->tiles_info.max_tile_height_sb;
-        }
-        cm->tiles_info.tile_rows            = i;
-        cm->tiles_info.tile_row_start_mi[i] = sb_rows << sb_size_log2;
+    tiles_info->uniform_tile_spacing_flag = 1;
+    tiles_info->tile_cols                 = tiles->cols;
+    tiles_info->tile_rows                 = tiles->rows;
+    for (int i = 0; i <= tiles->cols; i++) {
+        tiles_info->tile_col_start_mi[i] = tiles->col_start_sb[i] << tiles->mib_size_log2;
     }
-    svt_aom_calculate_tile_rows(pcs);
+    for (int i = 0; i <= tiles->rows; i++) {
+        tiles_info->tile_row_start_mi[i] = tiles->row_start_sb[i] << tiles->mib_size_log2;
+    }
+    cm->log2_tile_cols = tiles->log2_cols;
+    cm->log2_tile_rows = tiles->log2_rows;
+    cm->tile_width     = tiles->width;
+    cm->tile_height    = tiles->height;
 }
 
 static uint32_t write_obu_header(ObuType obu_type, int32_t obuExtension, uint8_t* const dst) {
