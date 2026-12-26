@@ -1815,7 +1815,8 @@ void av2_full_loop_core(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDe
     mbmi->skip_txfm[xd->tree_type == CHROMA_PART] = 0;
     // The prediction is in cand_bf->pred, only IFS, chroma and a luma built without optical flow predict again
     if (is_inter_mode(cand->mbmi.mode)) {
-        if (ctx->mds_do_ifs || ctx->mds_do_chroma || (cand_bf->pred_without_opfl && !ctx->mds_skip_opfl)) {
+        if (ctx->mds_do_ifs || ctx->mds_do_chroma || (cand_bf->pred_without_opfl && !ctx->mds_skip_opfl) ||
+            cand_bf->luma_pred_skipped) {
             product_prediction_fun_table[1](ctx->hbd_md, ctx, pcs, cand_bf);
         }
     } else if (ctx->mds_do_chroma) {

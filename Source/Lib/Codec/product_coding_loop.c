@@ -597,6 +597,33 @@ static uint64_t mds0_luma_dist(ModeDecisionContext* ctx, ModeDecisionCandidateBu
 // Returns true when the candidate is pruned by the MDS0 distortion check. A pruned candidate gets no rate (its
 // fast_luma_rate/fast_chroma_rate are left as the previous candidate of the buffer set them), so it must not be
 // processed by the subsequent MD stages.
+// The MDS0 distortion of a prediction that PD_PASS_0 and PD_PASS_1 may share, NULL if they cannot. match tells whether
+// the entry holds it
+static Mds0DistCacheEntry* get_mds0_dist_entry(ModeDecisionContext* ctx, const MB_MODE_INFO* mbmi, bool* match) {
+    if (!is_inter_mode(mbmi->mode) || !is_plain_single_pred(&ctx->av2x->e_mbd, mbmi)) {
+        return NULL;
+    }
+    const Mds0DistCacheEntry key = {.mv        = (uint64_t)mbmi->mv[0].as_int,
+                                    .sb_id     = ctx->mds0_dist_cache_sb_id,
+                                    .blk_org_x = (uint16_t)ctx->blk_org_x,
+                                    .blk_org_y = (uint16_t)ctx->blk_org_y,
+                                    .bsize     = ctx->blk_geom->bsize,
+                                    .ref       = mbmi->ref_frame[0],
+                                    .filter    = mbmi->interp_fltr,
+                                    .hbd       = ctx->hbd_md};
+    const uint32_t           pos = ((ctx->blk_org_x >> 2) & 15) | (((ctx->blk_org_y >> 2) & 15) << 4);
+    const uint32_t           mv  = (uint32_t)(key.mv ^ (key.mv >> 27));
+    Mds0DistCacheEntry*      entry =
+        &ctx->mds0_dist_cache[(pos + key.bsize * 67 + key.ref * 131 + mv * 37) & (MDS0_DIST_CACHE_SIZE - 1)];
+    *match = entry->mv == key.mv && entry->sb_id == key.sb_id && entry->blk_org_x == key.blk_org_x &&
+        entry->blk_org_y == key.blk_org_y && entry->bsize == key.bsize && entry->ref == key.ref &&
+        entry->filter == key.filter && entry->hbd == key.hbd;
+    if (ctx->pd_pass == PD_PASS_0) {
+        *entry = key;
+    }
+    return entry;
+}
+
 static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs, ModeDecisionContext* ctx,
                            PictureBufferDesc* input_pic, BlockLocation* loc) {
     uint64_t luma_fast_dist;
@@ -606,9 +633,20 @@ static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlS
     // Prediction
     ctx->uv_intra_comp_only = false;
     cand_bf->refinemv_bias  = 0;
-    product_prediction_fun_table[is_inter_mode(cand->mbmi.mode) ||
-                                 is_intrabc_block(&cand->mbmi, ctx->av2x->e_mbd.tree_type)](
-        ctx->hbd_md, ctx, pcs, cand_bf);
+    // The bias of the refinement cost and the filter search of MDS0 come with the prediction
+    bool                dist_match = false;
+    Mds0DistCacheEntry* dist_entry = pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON && !ctx->mds_do_ifs
+        ? get_mds0_dist_entry(ctx, &cand->mbmi, &dist_match)
+        : NULL;
+    const bool          reuse_dist = ctx->pd_pass == PD_PASS_1 && dist_entry && dist_match;
+    if (reuse_dist) {
+        copy_cand_to_xd(cand_bf, &ctx->av2x->e_mbd);
+        cand_bf->luma_pred_skipped = true;
+    } else {
+        product_prediction_fun_table[is_inter_mode(cand->mbmi.mode) ||
+                                     is_intrabc_block(&cand->mbmi, ctx->av2x->e_mbd.tree_type)](
+            ctx->hbd_md, ctx, pcs, cand_bf);
+    }
 
     //if (ctx->mds0_use_hadamard_blk) {
     //    uint32_t satd           = hadamard_path(cand_bf, ctx, input_pic, loc);
@@ -618,7 +656,10 @@ static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlS
     //} else
     {
         // Distortion
-        cand_bf->luma_fast_dist = mds0_luma_dist(ctx, cand_bf, input_pic, loc);
+        cand_bf->luma_fast_dist = reuse_dist ? dist_entry->dist : mds0_luma_dist(ctx, cand_bf, input_pic, loc);
+        if (dist_entry && ctx->pd_pass == PD_PASS_0) {
+            dist_entry->dist = (uint32_t)cand_bf->luma_fast_dist;
+        }
         // Shift variance by 4 because we use full lambda in the cost (since variance is proportional to sse)
         // and full lambda is set with the expectation the variance is a squared metric shifted by 4 (the same
         // shift is applied to sse in the full loop)
@@ -974,6 +1015,8 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
             cand_bf->valid_tx_part      = false;
             cand_bf->prev_luma_no_coeff = false;
             cand_bf->pred_without_opfl  = false;
+            cand_bf->luma_pred_skipped  = false;
+            cand_bf->luma_pred_valid    = false;
             // Note the cand->mbmi hasn't been copied to ctx->av2x->e_mbd yet
             set_default_interp_filters(
                 &cand->mbmi, pcs->ppcs->av2_cm, &ctx->av2x->e_mbd, pcs->ppcs->av2_cm->features.interp_filter);

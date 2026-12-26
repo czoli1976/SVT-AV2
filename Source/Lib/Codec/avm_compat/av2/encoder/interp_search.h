@@ -148,11 +148,14 @@ typedef struct {
 //     INTERPOLATION_FILTER_STATS *interp_filter_stats, MACROBLOCKD *xd,
 //     int interp_filter_stats_idx);
 
+// tmp_dst takes the predictions of the filters after the default one: when it is not orig_dst, xd->plane[].dst is left on
+// the buffer that holds the prediction of the chosen filter. luma_built: orig_dst already has the luma prediction of the
+// default filter
 int64_t av2_interpolation_filter_search(
     MACROBLOCK *const x, const AV2_COMMON *const cm, BLOCK_SIZE bsize,
     const BUFFER_SET *const tmp_dst, const BUFFER_SET *const orig_dst,
     int64_t *const rd, int *const switchable_rate, int *skip_build_pred,
-    HandleInterModeArgs *args, int64_t ref_best_rd, int num_planes);
+    HandleInterModeArgs *args, int64_t ref_best_rd, int num_planes, bool luma_built);
 
 // 8-bit version of av2_interpolation_filter_search(), with the same filter choice at bd = 8: the 8-bit views of x and
 // xd instead of their 16-bit buffers
@@ -160,7 +163,7 @@ int64_t av2_interpolation_filter_search_lbd(
     MACROBLOCK *const x, const AV2_COMMON *const cm, BLOCK_SIZE bsize,
     const BufferSetLbd *const tmp_dst, const BufferSetLbd *const orig_dst,
     int64_t *const rd, int *const switchable_rate, int *skip_build_pred,
-    HandleInterModeArgs *args, int64_t ref_best_rd, int num_planes);
+    HandleInterModeArgs *args, int64_t ref_best_rd, int num_planes, bool luma_built);
 
 /*!\endcond */
 #ifdef __cplusplus
