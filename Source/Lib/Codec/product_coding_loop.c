@@ -927,15 +927,7 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
                 continue;
             }
 
-            ModeDecisionCandidateBuffer* cand_bf = cand_bf_ptr_array_base[highest_cost_index];
-            ModeDecisionCandidate*       cand = cand_bf->cand = &fast_candidate_array[cand_idx];
-            // The buffer now holds a different candidate, so it carries no searched TX partition
-            cand_bf->valid_tx_part      = false;
-            cand_bf->prev_luma_no_coeff = false;
-            cand_bf->pred_without_opfl  = false;
-            // Note the cand->mbmi hasn't been copied to ctx->av2x->e_mbd yet
-            set_default_interp_filters(
-                &cand->mbmi, pcs->ppcs->av2_cm, &ctx->av2x->e_mbd, pcs->ppcs->av2_cm->features.interp_filter);
+            ModeDecisionCandidate* cand = &fast_candidate_array[cand_idx];
             // Check whether a candidate should be considered in the current iteration
             if (tot_itr > 1 && !process_cand_itr(ctx, cand, itr)) {
                 continue;
@@ -943,6 +935,19 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
             if (ctx->target_class == CAND_CLASS_5 && !mrl_cand_allowed(ctx, cand)) {
                 continue;
             }
+            if (itr == 1 && ctx->defer_angular_cands) {
+                fill_angular_cand(ctx, cand);
+            }
+
+            ModeDecisionCandidateBuffer* cand_bf = cand_bf_ptr_array_base[highest_cost_index];
+            cand_bf->cand                        = cand;
+            // The buffer now holds a different candidate, so it carries no searched TX partition
+            cand_bf->valid_tx_part      = false;
+            cand_bf->prev_luma_no_coeff = false;
+            cand_bf->pred_without_opfl  = false;
+            // Note the cand->mbmi hasn't been copied to ctx->av2x->e_mbd yet
+            set_default_interp_filters(
+                &cand->mbmi, pcs->ppcs->av2_cm, &ctx->av2x->e_mbd, pcs->ppcs->av2_cm->features.interp_filter);
 
             // Perform prediction and calculate cost. A pruned candidate is not counted, so it is not processed by
             // the subsequent MD stages, and its buffer is reused by the next candidate.
