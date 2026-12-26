@@ -1372,6 +1372,32 @@ static int md_subpel_search(SUBPEL_STAGE       search_stage, //ME or PME
         subpel_start_mv.row += sub_mv_offset.row;
     }
 
+    SubpelCacheEntry* cached = NULL;
+    SubpelSearchKey   key;
+    if (pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON) {
+        key                = (SubpelSearchKey){.sb_id          = ctx->subpel_cache_sb_id,
+                                               .blk_org_x      = (uint16_t)ctx->blk_org_x,
+                                               .blk_org_y      = (uint16_t)ctx->blk_org_y,
+                                               .start_mv       = {.x = subpel_start_mv.col, .y = subpel_start_mv.row},
+                                               .ref_mv         = ctx->ref_mv,
+                                               .error_per_bit  = x->mv_costs->errorperbit,
+                                               .bsize          = bsize,
+                                               .ref            = ref,
+                                               .stage          = search_stage,
+                                               .forced_stop    = ms_params.forced_stop,
+                                               .iters_per_step = (uint16_t)ms_params.iters_per_step,
+                                               .search_type    = ms_params.var_params.subpel_search_type};
+        const uint32_t pos = ((ctx->blk_org_x >> 2) & 15) | (((ctx->blk_org_y >> 2) & 15) << 4);
+        cached             = &ctx->subpel_cache[(pos + bsize * 67 + ref * 131) & (SUBPEL_CACHE_SIZE - 1)];
+        if (ctx->pd_pass == PD_PASS_1 && !memcmp(&cached->key, &key, sizeof(key))) {
+            if (search_stage == SPEL_ME) {
+                ctx->fp_me_dist[ref] = cached->center_error;
+            }
+            *me_mv_av1 = cached->best_mv;
+            return cached->best_error;
+        }
+    }
+
     MV           best_mv  = subpel_start_mv;
     int          not_used = 0;
     unsigned int pred_sse = 0; // not used
@@ -1384,6 +1410,13 @@ static int md_subpel_search(SUBPEL_STAGE       search_stage, //ME or PME
 
     me_mv_av1->x = (int16_t)best_mv.col;
     me_mv_av1->y = (int16_t)best_mv.row;
+
+    if (cached && ctx->pd_pass == PD_PASS_0) {
+        cached->key          = key;
+        cached->best_mv      = *me_mv_av1;
+        cached->best_error   = besterr;
+        cached->center_error = search_stage == SPEL_ME ? ctx->fp_me_dist[ref] : 0;
+    }
 
     return besterr;
 }
@@ -2593,6 +2626,11 @@ static uint32_t mrl_rank_prune(ModeDecisionContext* ctx, uint32_t count, uint32_
     return kept;
 }
 
+static bool use_fast_rtc_pd0(const PictureControlSet* pcs, const ModeDecisionContext* ctx) {
+    return pcs->scs->static_config.rtc && pcs->enc_mode >= ENC_M10 && pcs->slice_type != I_SLICE &&
+        ctx->pd_pass == PD_PASS_0;
+}
+
 // Perform the NIC class pruning and candidate pruning after MSD0
 static void post_mds0_nic_pruning(PictureControlSet* pcs, ModeDecisionContext* ctx, uint64_t best_md_stage_cost) {
     const struct NicPruningCtrls pruning_ctrls = ctx->nic_ctrls.pruning_ctrls;
@@ -2657,6 +2695,14 @@ static void post_mds0_nic_pruning(PictureControlSet* pcs, ModeDecisionContext* c
                 ctx, ctx->md_stage_1_count[cidx], ctx->md_stage_1_count[CAND_CLASS_0], false);
         }
         ctx->md_stage_1_total_count += ctx->md_stage_1_count[cidx];
+    }
+
+    // The best MDS0 candidate is enough to compare block sizes
+    if (use_fast_rtc_pd0(pcs, ctx)) {
+        for (CandClass cidx = CAND_CLASS_0; cidx < CAND_CLASS_TOTAL; cidx++) {
+            ctx->md_stage_1_count[cidx] = cidx == ctx->mds0_best_class_it;
+        }
+        ctx->md_stage_1_total_count = 1;
     }
 
     // If enabled, skip MDS1 when we have only one candidate
@@ -4311,6 +4357,9 @@ static bool skip_breakout(const PictureControlSet* pcs, const ModeDecisionContex
         blk->total_rate + none_partition_rate < rate_th * num_pels_log2_lookup[bsize];
 }
 
+// Blocks that cost fewer bits than this are not split in the fast RTC PD_PASS_0
+#define RTC_PD0_SPLIT_MIN_BITS 120
+
 /*
  * Returns true if partition at (mi_row, mi_col) for pc_tree (bsize/region_type/chroma_ref_info) is
  * valid. Considers normative restrictions, Multi-Pass PD and MD speed features.
@@ -4472,6 +4521,13 @@ static bool is_valid_av2_split_partition(PictureControlSet* pcs, ModeDecisionCon
     if (ctx->part_ctrls.skip_4way_top_layer && pcs->temporal_layer_index == pcs->ppcs->hierarchical_levels &&
         partition >= PARTITION_HORZ_4A && partition <= PARTITION_VERT_4B) {
         return false;
+    }
+
+    if (pc_tree->tested_blk && partition != PARTITION_NONE && use_fast_rtc_pd0(pcs, ctx)) {
+        const uint32_t lambda = ctx->rdmult_sb[ctx->hbd_md ? SVT_10_BIT_MD : SVT_8_BIT_MD];
+        if (pc_tree->blk_data->cost < (uint64_t)RDCOST(lambda, RTC_PD0_SPLIT_MIN_BITS << AV2_PROB_COST_SHIFT, 0)) {
+            return false;
+        }
     }
 
     if (pc_tree->tested_blk && pc_tree->tree_type != CHROMA_PART) {

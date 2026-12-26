@@ -6411,6 +6411,9 @@ static uint32_t filter_by_mode_cache(ModeDecisionContext* ctx, uint32_t cand_tot
     return kept;
 }
 
+// Best ME distortion per luma pixel below which RTC M10+ tests no intra candidates
+#define RTC_INTRA_SKIP_DIST_TH 10
+
 void generate_md_stage_0_cand(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                               uint32_t* candidate_total_count_ptr) {
     const AV2_COMMON* const cm             = pcs->ppcs->av2_cm;
@@ -6431,6 +6434,15 @@ void generate_md_stage_0_cand(PictureControlSet* pcs, ModeDecisionContext* ctx, 
     if (xd->mi[0]->tree_type == SHARED_PART && xd->mi[0]->region_type == MIXED_INTER_INTRA_REGION &&
         xd->mi[0]->chroma_ref_info.offset_started) {
         is_intra_mode_allowed = 0;
+    }
+    // Intra regions and 4x4 blocks have no inter candidates
+    if (pcs->scs->static_config.rtc && pcs->enc_mode >= ENC_M10 && slice_type != I_SLICE && ctx->pd_pass == PD_PASS_1 &&
+        xd->mi[0]->region_type != INTRA_REGION &&
+        MAX(block_size_wide[pc_tree->bsize], block_size_high[pc_tree->bsize]) > 4) {
+        const uint32_t area = ctx->blk_geom->bwidth * ctx->blk_geom->bheight;
+        if (MIN(ctx->md_me_dist, ctx->md_pme_dist) / area < RTC_INTRA_SKIP_DIST_TH) {
+            is_intra_mode_allowed = 0;
+        }
     }
     if (is_intra_mode_allowed && ctx->intra_ctrls.enable_intra) {
         if (MAX(ctx->blk_geom->bwidth, ctx->blk_geom->bheight) <=
