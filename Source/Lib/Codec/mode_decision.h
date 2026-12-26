@@ -91,6 +91,12 @@ typedef struct ModeDecisionCandidateBuffer {
     // The luma prediction was built without the optical-flow refinement (ctx->mds_skip_opfl): the first full
     // loop that uses the refinement re-predicts it
     bool pred_without_opfl;
+    // MDS0 took the distortion of PD_PASS_0 and did not predict: the first full loop predicts
+    bool luma_pred_skipped;
+    // Set when pred holds the luma prediction of a single-reference translation with this MV and filter
+    bool         luma_pred_valid;
+    InterpFilter luma_pred_filter;
+    int_mv       luma_pred_mv;
     // Decoder work bias of the last luma prediction (RefinemvCtrls::srch_bias/exit_bias), in per mille of the
     // candidate cost; kept for the stages that reuse the prediction
     uint16_t refinemv_bias;
