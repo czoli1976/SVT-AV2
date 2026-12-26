@@ -1372,6 +1372,32 @@ static int md_subpel_search(SUBPEL_STAGE       search_stage, //ME or PME
         subpel_start_mv.row += sub_mv_offset.row;
     }
 
+    SubpelCacheEntry* cached = NULL;
+    SubpelSearchKey   key;
+    if (pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON) {
+        key                = (SubpelSearchKey){.sb_id          = ctx->subpel_cache_sb_id,
+                                               .blk_org_x      = (uint16_t)ctx->blk_org_x,
+                                               .blk_org_y      = (uint16_t)ctx->blk_org_y,
+                                               .start_mv       = {.x = subpel_start_mv.col, .y = subpel_start_mv.row},
+                                               .ref_mv         = ctx->ref_mv,
+                                               .error_per_bit  = x->mv_costs->errorperbit,
+                                               .bsize          = bsize,
+                                               .ref            = ref,
+                                               .stage          = search_stage,
+                                               .forced_stop    = ms_params.forced_stop,
+                                               .iters_per_step = (uint16_t)ms_params.iters_per_step,
+                                               .search_type    = ms_params.var_params.subpel_search_type};
+        const uint32_t pos = ((ctx->blk_org_x >> 2) & 15) | (((ctx->blk_org_y >> 2) & 15) << 4);
+        cached             = &ctx->subpel_cache[(pos + bsize * 67 + ref * 131) & (SUBPEL_CACHE_SIZE - 1)];
+        if (ctx->pd_pass == PD_PASS_1 && !memcmp(&cached->key, &key, sizeof(key))) {
+            if (search_stage == SPEL_ME) {
+                ctx->fp_me_dist[ref] = cached->center_error;
+            }
+            *me_mv_av1 = cached->best_mv;
+            return cached->best_error;
+        }
+    }
+
     MV           best_mv  = subpel_start_mv;
     int          not_used = 0;
     unsigned int pred_sse = 0; // not used
@@ -1384,6 +1410,13 @@ static int md_subpel_search(SUBPEL_STAGE       search_stage, //ME or PME
 
     me_mv_av1->x = (int16_t)best_mv.col;
     me_mv_av1->y = (int16_t)best_mv.row;
+
+    if (cached && ctx->pd_pass == PD_PASS_0) {
+        cached->key          = key;
+        cached->best_mv      = *me_mv_av1;
+        cached->best_error   = besterr;
+        cached->center_error = search_stage == SPEL_ME ? ctx->fp_me_dist[ref] : 0;
+    }
 
     return besterr;
 }
