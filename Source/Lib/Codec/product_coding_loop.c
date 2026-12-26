@@ -135,7 +135,7 @@ static void copy_recon_rows(uint8_t* dst, int dst_stride, const uint8_t* src, in
 static void copy_blk_recon_to_recon_pic(PictureControlSet* pcs, ModeDecisionContext* ctx, int org_x, int org_y,
                                         int bwidth, int bheight, int org_x_uv, int org_y_uv, int bwidth_uv,
                                         int bheight_uv, bool has_luma, bool has_chroma) {
-    if (ctx->fixed_partition || !ctx->blk_ptr->recon_tmp) {
+    if (ctx->fixed_partition || !ctx->blk_ptr->recon_tmp || !svt_av2_md_keeps_blk_recon(ctx)) {
         return;
     }
     if (!(pcs->ppcs->av2_cm->seq_params.enable_cfl_intra || pcs->ppcs->av2_cm->seq_params.enable_mhccp ||
@@ -2973,7 +2973,11 @@ static void save_recon_to_blk_na(PictureControlSet* pcs, ModeDecisionContext* ct
             uint32_t               chroma_org_y = cri->mi_row_chroma_base << MI_SIZE_LOG2;
             rec_cb_offset = rec_cr_offset = (chroma_org_x >> ss_x) + (chroma_org_y >> ss_y) * recon_ptr->u_stride;
         } else {
-            recon_ptr       = ctx->blk_ptr->recon_tmp;
+            if (svt_av2_md_keeps_blk_recon(ctx)) {
+                recon_ptr = ctx->blk_ptr->recon_tmp;
+            } else if (cand_bf->cand->mbmi.skip_txfm[ctx->av2x->e_mbd.tree_type == CHROMA_PART]) {
+                recon_ptr = cand_bf->pred;
+            }
             rec_luma_offset = rec_cb_offset = rec_cr_offset = 0;
         }
     }
@@ -4674,6 +4678,11 @@ static bool is_valid_av2_split_partition(PictureControlSet* pcs, ModeDecisionCon
     }
 
     return partition_allowed[partition];
+}
+
+bool svt_av2_md_keeps_blk_recon(const ModeDecisionContext* ctx) {
+    // The IntraBC search of PD_PASS_1 also reads the SB positions that are not coded yet, which hold the PD_PASS_0 recon
+    return ctx->pd_pass != PD_PASS_0 || ctx->fixed_partition || ctx->pcs->ppcs->av2_cm->features.allow_intrabc;
 }
 
 bool svt_av2_md_dlk_rd_recon(const PictureControlSet* pcs, const ModeDecisionContext* ctx) {

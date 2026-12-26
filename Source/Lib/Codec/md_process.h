@@ -1342,6 +1342,8 @@ static inline void svt_aom_invalidate_recon_map(ModeDecisionContext* ctx) {
 
 // True when the deblock-aware partition search needs MD's per-block recon (recon_tmp + recon picture).
 bool svt_av2_md_dlk_rd_recon(const PictureControlSet* pcs, const ModeDecisionContext* ctx);
+// False when only the edges of the recon of a block are read: PD_PASS_0 has no tool that reads the recon picture
+bool svt_av2_md_keeps_blk_recon(const ModeDecisionContext* ctx);
 
 /**************************************
  * Extern Function Declarations

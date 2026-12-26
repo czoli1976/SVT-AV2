@@ -6807,11 +6807,6 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
             MB_MODE_INFO* const     mbmi           = &blk_ptr->mbmi;
             MB_MODE_INFO_EXT_FRAME* mbmi_ext_frame = &blk_ptr->mbmi_ext_frame;
 
-            memset(mbmi_ext_frame->ref_mv_stack[0], 0, sizeof(mbmi_ext_frame->ref_mv_stack[0]));
-            memset(mbmi_ext_frame->ref_mv_stack[1], 0, sizeof(mbmi_ext_frame->ref_mv_stack[1]));
-            mbmi_ext_frame->ref_mv_count[0] = 0;
-            mbmi_ext_frame->ref_mv_count[1] = 0;
-
             const MV_REFERENCE_FRAME rf[2]          = {mbmi->ref_frame[0], mbmi->ref_frame[1]};
             const int8_t             ref_frame_type = av2_ref_frame_type(rf);
             mbmi_ext_frame->mode_context            = mbmi->skip_mode ? 0 : ctx->mode_context[ref_frame_type];
@@ -6829,21 +6824,24 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
                        xd->ref_mv_stack[ref_frame_type],
                        sizeof(mbmi_ext_frame->ref_mv_stack[0]));
                 mbmi_ext_frame->ref_mv_count[0] = xd->ref_mv_count[ref_frame_type];
+                memset(mbmi_ext_frame->ref_mv_stack[1], 0, sizeof(mbmi_ext_frame->ref_mv_stack[1]));
+                mbmi_ext_frame->ref_mv_count[1] = 0;
             }
 
             if (is_intrabc_block(mbmi, xd->tree_type)) {
                 mbmi_ext_frame->ref_mv_stack[0][0].this_mv = mbmi->ref_bv;
             }
 
-            for (int warp_idx = 0; warp_idx < MAX_WARP_REF_CANDIDATES; ++warp_idx) {
-                mbmi_ext_frame->warp_param_stack[warp_idx].wm_params = default_warp_params;
-                mbmi_ext_frame->warp_param_stack[warp_idx].proj_type = PROJ_DEFAULT;
-            }
             // The warp reference lists exist for the single inter references only (not for compound, intra or TIP)
             if (ref_frame_type >= 0 && ref_frame_type < INTER_REFS_PER_FRAME) {
                 memcpy(mbmi_ext_frame->warp_param_stack,
                        xd->warp_param_stack[ref_frame_type],
                        sizeof(mbmi_ext_frame->warp_param_stack));
+            } else {
+                for (int warp_idx = 0; warp_idx < MAX_WARP_REF_CANDIDATES; ++warp_idx) {
+                    mbmi_ext_frame->warp_param_stack[warp_idx].wm_params = default_warp_params;
+                    mbmi_ext_frame->warp_param_stack[warp_idx].proj_type = PROJ_DEFAULT;
+                }
             }
         }
     }
@@ -6926,7 +6924,7 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
 
 #if TEMP_NO_RECON
         //CHKN revisit after creating the iTxfm function
-        {
+        if (svt_av2_md_keeps_blk_recon(ctx)) {
             // Copy reconstruction pixels from cand_bf->recon -> ctx->blk_ptr->recon_tmp or recon_pic
             const int y_w = ctx->blk_geom->bwidth;
             const int y_h = ctx->blk_geom->bheight;
