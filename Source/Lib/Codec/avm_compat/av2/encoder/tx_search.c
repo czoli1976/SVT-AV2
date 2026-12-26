@@ -1151,7 +1151,11 @@ static INLINE int64_t dist_block_px_domain_lbd(const AV2_COMMON *cm /*const AV2_
   assert(cm != NULL);
   assert(tx_size_wide_log2[0] == tx_size_high_log2[0]);
 
-  DECLARE_ALIGNED(16, uint8_t, recon[MAX_TX_SQUARE]);
+  DECLARE_ALIGNED(16, uint8_t, local_recon[MAX_TX_SQUARE]);
+  const bool keep = x->svt_tx_winner.keep && plane == AVM_PLANE_Y;
+  uint8_t *const recon =
+      keep ? x->svt_tx_winner.recon[x->svt_tx_winner.recon_idx] : local_recon;
+  if (keep) x->svt_tx_winner.cur_recon_valid = true;
 
   for (int r = 0; r < bsh; ++r)
     memcpy(recon + r * MAX_TX_SIZE, dst + r * dst_stride, bsw);
@@ -2546,6 +2550,7 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
     }
   }
   int rate_cost = 0;
+  bool parity_hiding = false;
   if (fsc_mode_in && quant_param->use_optimize_b) {
     av2_optimize_fsc(cm, x, ctx->plane, ctx->block, ctx->tx_size, tx_type,
                      ctx->txb_ctx, &rate_cost);
@@ -2560,6 +2565,7 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
     if (enable_parity_hiding)
       parity_hiding_trellis_off(cm, x, ctx->plane, ctx->block, ctx->tx_size,
                                 tx_type);
+    parity_hiding = enable_parity_hiding;
 
     rate_cost =
         cost_coeffs(cm, x, ctx->plane, ctx->block, ctx->tx_size, tx_type,
@@ -2586,6 +2592,7 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
           x->txt_ctrls.skip_pixel_dist_calc_using_tx_dist)) {
     return INT64_MAX;
   }
+  x->svt_tx_winner.cur_recon_valid = false;
   RD_STATS this_rd_stats = get_tx_blk_distortion(
       cm, x, ctx->plane, ctx->block, ctx->blk_row, ctx->blk_col, ctx->tx_size,
       ctx->block_sse, eobs_ptr[ctx->block], ctx->dc_only_blk, fsc_mode_in,
@@ -2611,6 +2618,19 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
     tran_low_t *const tmp_dqcoeff = *best_dqcoeff;
     *best_dqcoeff = mb_plane->dqcoeff;
     mb_plane->dqcoeff = tmp_dqcoeff;
+    if (x->svt_tx_winner.keep && ctx->plane == AVM_PLANE_Y) {
+      memcpy(x->svt_tx_winner.qcoeff,
+             mb_plane->qcoeff + BLOCK_OFFSET(ctx->block),
+             ctx->max_eob * sizeof(tran_low_t));
+      x->svt_tx_winner.tx_type = tx_type;
+      x->svt_tx_winner.rate = rate_cost;
+      x->svt_tx_winner.bob = mb_plane->bobs[ctx->block];
+      x->svt_tx_winner.valid = true;
+      x->svt_tx_winner.trellis = quant_param->use_optimize_b;
+      x->svt_tx_winner.parity_hiding = parity_hiding;
+      x->svt_tx_winner.recon_valid = x->svt_tx_winner.cur_recon_valid;
+      x->svt_tx_winner.recon_idx ^= 1;
+    }
   }
 
 #if CONFIG_COLLECT_RD_STATS == 1
@@ -2923,6 +2943,7 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
                       : x->txt_ctrls.satd_early_exit_th_intra)
           : 0;
   ctx.best_satd = &best_satd;
+  x->svt_tx_winner.valid = false;
 
   // For each primary transform type, evaluate the primary trial (stx = 0)
   // first, then its secondary transform (IST) trials.
@@ -3077,6 +3098,14 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
     recon_intra(cm, x, plane, block, blk_row, blk_col, plane_bsize, tx_size,
                 txb_ctx, skip_trellis, best_tx_type, 0, &rate_cost, best_eob);
     mb_plane->dqcoeff = orig_dqcoeff;
+  }
+  if (x->svt_tx_winner.valid) {
+    const size_t size = max_eob * sizeof(tran_low_t);
+    memcpy(mb_plane->qcoeff + BLOCK_OFFSET(block), x->svt_tx_winner.qcoeff,
+           size);
+    if (best_dqcoeff != orig_dqcoeff)
+      memcpy(orig_dqcoeff + BLOCK_OFFSET(block),
+             best_dqcoeff + BLOCK_OFFSET(block), size);
   }
 }
 
