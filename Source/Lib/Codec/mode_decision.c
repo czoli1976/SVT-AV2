@@ -2225,18 +2225,30 @@ static void av2_inject_skip_mode_candidates(PictureControlSet* pcs, ModeDecision
     const MV_REFERENCE_FRAME ref_frame_type = av2_ref_frame_type(rf);
     mbmi->mode                              = NEAR_NEARMV;
     mbmi->skip_mode                         = 1;
-    av2_find_mv_refs(pcs->ppcs->av2_cm,
-                     xd,
-                     mbmi,
-                     ref_frame_type,
-                     NULL, //xd->ref_mv_count,
-                     NULL, //xd->ref_mv_stack,
-                     NULL, //xd->weight,
-                     NULL,
-                     NULL,
-                     NULL,
-                     0,
-                     NULL);
+    // skip_mode only changes the MV list of a pair with twice the same reference: any other list was already built by
+    // svt2_generate_mvp_table()
+    bool built = false;
+    for (int i = 0; i < ctx->av2_tot_ref_frame_types && rf[0] != rf[1] && !ctx->shut_fast_rate && !built; i++) {
+        built = ctx->av2_ref_frame_type_arr[i] == ref_frame_type;
+    }
+    if (built) {
+        SKIP_MODE_MVP_LIST* const list = &xd->skip_mvp_candidate_list;
+        list->ref_mv_count             = xd->ref_mv_count[ref_frame_type];
+        memcpy(list->ref_mv_stack, xd->ref_mv_stack[ref_frame_type], sizeof(list->ref_mv_stack));
+    } else {
+        av2_find_mv_refs(pcs->ppcs->av2_cm,
+                         xd,
+                         mbmi,
+                         ref_frame_type,
+                         NULL, //xd->ref_mv_count,
+                         NULL, //xd->ref_mv_stack,
+                         NULL, //xd->weight,
+                         NULL,
+                         NULL,
+                         NULL,
+                         0,
+                         NULL);
+    }
 
     int ref_set = get_drl_refmv_count(cm->features.max_drl_bits, x, rf, NEAR_NEARMV, 0, 0, 0, 1);
 
