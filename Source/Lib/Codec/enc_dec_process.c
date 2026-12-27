@@ -55,6 +55,9 @@ static void update_qindex_for_skipped_sb(PictureControlSet* pcs) {
     const uint32_t              pic_width_in_sb = (uint32_t)DIVIDE_AND_CEIL(pcs->scs->max_input_luma_width,
                                                                             block_size_wide[cm->sb_size]);
 
+    int last_seg_qindex = -1;
+    int qindex_dc[3] = {0}, qindex_ac[3] = {0};
+
     for (int tile_row = 0; tile_row < tiles_info->tile_rows; ++tile_row) {
         for (int tile_col = 0; tile_col < tiles_info->tile_cols; ++tile_col) {
             const int mi_row_end = AOMMIN(tiles_info->tile_row_start_mi[tile_row + 1], mi_params->mi_rows);
@@ -78,14 +81,27 @@ static void update_qindex_for_skipped_sb(PictureControlSet* pcs) {
                     const int sb_mi_row_end = AOMMIN(mi_row + mib_size, mi_row_end);
                     const int sb_mi_col_end = AOMMIN(mi_col + mib_size, mi_col_end);
                     for (int mi_y = mi_row; mi_y < sb_mi_row_end; ++mi_y) {
+                        MB_MODE_INFO** const mi_row_base =
+                            &mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_y, 0)];
                         for (int mi_x = mi_col; mi_x < sb_mi_col_end; ++mi_x) {
-                            MB_MODE_INFO* const mbmi = mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_y, mi_x)];
+                            MB_MODE_INFO** const mi   = mi_row_base + mi_x;
+                            MB_MODE_INFO* const  mbmi = *mi;
+                            // Once per block: its other positions in the superblock share the mode info
+                            if ((mi_x > mi_col && mi[-1] == mbmi) ||
+                                (mi_y > mi_row && mi[-mi_params->mi_stride] == mbmi)) {
+                                continue;
+                            }
 
                             mbmi->current_qindex = current_base_qindex;
 
                             const int seg_qindex = av2_get_qindex(
                                 &cm->seg, mbmi->segment_id, current_base_qindex, cm->seq_params.bit_depth);
-                            get_qindex_with_offsets(cm, seg_qindex, mbmi->final_qindex_dc, mbmi->final_qindex_ac);
+                            if (seg_qindex != last_seg_qindex) {
+                                get_qindex_with_offsets(cm, seg_qindex, qindex_dc, qindex_ac);
+                                last_seg_qindex = seg_qindex;
+                            }
+                            memcpy(mbmi->final_qindex_dc, qindex_dc, sizeof(qindex_dc));
+                            memcpy(mbmi->final_qindex_ac, qindex_ac, sizeof(qindex_ac));
                         }
                     }
                 }
