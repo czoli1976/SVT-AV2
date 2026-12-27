@@ -2116,18 +2116,30 @@ static void av2_inject_skip_mode_candidates(PictureControlSet* pcs, ModeDecision
     const MV_REFERENCE_FRAME ref_frame_type = av2_ref_frame_type(rf);
     mbmi->mode                              = NEAR_NEARMV;
     mbmi->skip_mode                         = 1;
-    av2_find_mv_refs(pcs->ppcs->av2_cm,
-                     xd,
-                     mbmi,
-                     ref_frame_type,
-                     NULL, //xd->ref_mv_count,
-                     NULL, //xd->ref_mv_stack,
-                     NULL, //xd->weight,
-                     NULL,
-                     NULL,
-                     NULL,
-                     0,
-                     NULL);
+    // skip_mode only changes the MV list of a pair with twice the same reference: any other list was already built by
+    // svt2_generate_mvp_table()
+    bool built = false;
+    for (int i = 0; i < ctx->av2_tot_ref_frame_types && rf[0] != rf[1] && !ctx->shut_fast_rate && !built; i++) {
+        built = ctx->av2_ref_frame_type_arr[i] == ref_frame_type;
+    }
+    if (built) {
+        SKIP_MODE_MVP_LIST* const list = &xd->skip_mvp_candidate_list;
+        list->ref_mv_count             = xd->ref_mv_count[ref_frame_type];
+        memcpy(list->ref_mv_stack, xd->ref_mv_stack[ref_frame_type], sizeof(list->ref_mv_stack));
+    } else {
+        av2_find_mv_refs(pcs->ppcs->av2_cm,
+                         xd,
+                         mbmi,
+                         ref_frame_type,
+                         NULL, //xd->ref_mv_count,
+                         NULL, //xd->ref_mv_stack,
+                         NULL, //xd->weight,
+                         NULL,
+                         NULL,
+                         NULL,
+                         0,
+                         NULL);
+    }
 
     int ref_set = get_drl_refmv_count(cm->features.max_drl_bits, x, rf, NEAR_NEARMV, 0, 0, 0, 1);
 
@@ -6129,6 +6141,43 @@ static INLINE bool skip_directional_mode(uint8_t angular_pred_level, PREDICTION_
     }
 }
 
+// Index of the luma mode (UV_DC_PRED without chroma) in the list of get_uv_intra_mode_set(): the luma mode first if it
+// is directional, then the non-directional modes in the order of the enum
+static INLINE int get_uv_mode_idx_of_luma_mode(PREDICTION_MODE mode, bool has_uv) {
+    if (av2_is_directional_mode(mode)) {
+        return has_uv ? 0 : 1;
+    }
+    return !has_uv || mode == DC_PRED ? 0 : 1 + mode - SMOOTH_PRED;
+}
+
+static void set_intra_cand_mode(ModeDecisionCandidate* cand, const MB_MODE_INFO* mode_mbmi, bool has_uv) {
+    MB_MODE_INFO* const mbmi       = &cand->mbmi;
+    mbmi->y_mode_idx               = mode_mbmi->y_mode_idx;
+    mbmi->joint_y_mode_delta_angle = mode_mbmi->joint_y_mode_delta_angle;
+    mbmi->mode                     = mode_mbmi->mode;
+    // uv_mode is only actually coded/read for chroma-reference blocks. For a
+    // has_uv=false (non-chroma-ref, e.g. narrow-luma-only) block, forcing UV_DC_PRED
+    // (rather than mirroring the luma mode) keeps this candidate's committed mbmi
+    // consistent with what a decoder derives for such a position (never signaled,
+    // stays at its default) - otherwise the leaked non-default uv_mode is read back as
+    // neighbor context (e.g. by get_cfl_ctx()) by later blocks, desyncing encoder and
+    // decoder CDF context selection.
+    mbmi->uv_mode                    = has_uv ? (UV_PREDICTION_MODE)mode_mbmi->mode : UV_DC_PRED;
+    mbmi->uv_mode_idx                = get_uv_mode_idx_of_luma_mode(mode_mbmi->mode, has_uv);
+    mbmi->angle_delta[PLANE_TYPE_Y]  = mode_mbmi->angle_delta[PLANE_TYPE_Y];
+    mbmi->angle_delta[PLANE_TYPE_UV] = has_uv ? mode_mbmi->angle_delta[PLANE_TYPE_Y] : 0;
+}
+
+void fill_angular_cand(const ModeDecisionContext* ctx, ModeDecisionCandidate* cand) {
+    MB_MODE_INFO mode_mbmi;
+    mode_mbmi.y_mode_idx                = cand->mbmi.y_mode_idx;
+    mode_mbmi.joint_y_mode_delta_angle  = cand->mbmi.joint_y_mode_delta_angle;
+    mode_mbmi.mode                      = cand->mbmi.mode;
+    mode_mbmi.angle_delta[PLANE_TYPE_Y] = cand->mbmi.angle_delta[PLANE_TYPE_Y];
+    *cand                               = ctx->intra_cand_base;
+    set_intra_cand_mode(cand, &mode_mbmi, ctx->has_uv);
+}
+
 static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t* candidate_total_cnt) {
     uint32_t               cand_total_cnt = *candidate_total_cnt;
     ModeDecisionCandidate* cand_array     = ctx->fast_cand_array;
@@ -6146,25 +6195,33 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
 
     MB_MODE_INFO mbmi = cand_array[0].mbmi;
     MACROBLOCKD* xd   = &ctx->av2x->e_mbd;
-    // Re-ordered y / uv mode lists of the block
+    // Re-ordered y mode list of the block
     uint8_t y_intra_mode_list[LUMA_MODE_COUNT];
-    uint8_t uv_intra_mode_list[UV_INTRA_MODES];
     get_y_intra_mode_set(&mbmi, xd, y_intra_mode_list);
-    get_uv_intra_mode_set(&mbmi, uv_intra_mode_list);
-    // The uv mode list depends only on the luma mode: built once per luma mode
-    uint8_t          uv_mode_lists[INTRA_MODES][UV_INTRA_MODES];
-    bool             uv_mode_list_valid[INTRA_MODES] = {false};
-    const BLOCK_SIZE bsize                           = ctx->blk_geom->bsize;
+    const BLOCK_SIZE bsize = ctx->blk_geom->bsize;
+
+    cand->mbmi.tx_partition_type[0] = TX_PARTITION_NONE;
+    cand->mbmi.mrl_index            = 0;
+    cand->mbmi.multi_line_mrl       = 0;
+    cand->mbmi.use_intra_dip        = 0;
+    cand->mbmi.intra_dip_mode       = 0;
+    // MDS0 drops most of the angular candidates before their evaluation (process_cand_itr()). The MRLS injection copies
+    // them and the mode cache filter reads them, so both need the full candidates
+    ctx->defer_angular_cands = (ctx->intra_ctrls.skip_angular_delta1_th != -1 ||
+                                ctx->intra_ctrls.skip_angular_delta2_th != -1 ||
+                                ctx->intra_ctrls.skip_angular_delta3_th != -1) &&
+        !ctx->mrls_ctrls.enabled && !ctx->inter_mode_cache[0] &&
+        cand->mbmi.use_intrabc[xd->tree_type == CHROMA_PART] == 0 && cand->mbmi.palette_mode_info.palette_size[0] == 0;
+    if (ctx->defer_angular_cands) {
+        ctx->intra_cand_base            = *cand;
+        ctx->intra_cand_base.cand_class = CAND_CLASS_0;
+        memset(ctx->intra_cand_base.cctx_type, CCTX_NONE, sizeof(ctx->intra_cand_base.cctx_type));
+    }
     for (int mode_idx = INTRA_MODE_START; mode_idx < LUMA_MODE_COUNT; ++mode_idx) {
         mbmi.y_mode_idx               = mode_idx;
         mbmi.joint_y_mode_delta_angle = y_intra_mode_list[mode_idx];
         // the below function changes the mbmi->mode based on the mode_idx
         av2_set_y_mode_and_delta_angle(mbmi.joint_y_mode_delta_angle, &mbmi);
-        if (!uv_mode_list_valid[mbmi.mode]) {
-            get_uv_intra_mode_set(&mbmi, uv_mode_lists[mbmi.mode]);
-            uv_mode_list_valid[mbmi.mode] = true;
-        }
-        memcpy(uv_intra_mode_list, uv_mode_lists[mbmi.mode], sizeof(uv_intra_mode_list));
 
         // TODO: intra_mode_end should be AV2 type. It should probably be changed to be max_y_mode_idx instead
         // b/c modes can be re-ordered, so a fixed max may not be optimal.
@@ -6176,27 +6233,16 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
             continue;
         }
 
-        cand_array[cand_total_cnt]                               = cand_array[0];
-        cand_array[cand_total_cnt].mbmi.y_mode_idx               = mbmi.y_mode_idx;
-        cand_array[cand_total_cnt].mbmi.joint_y_mode_delta_angle = mbmi.joint_y_mode_delta_angle;
-        cand_array[cand_total_cnt].mbmi.mode                     = mbmi.mode;
-        // uv_mode is only actually coded/read for chroma-reference blocks. For a
-        // has_uv=false (non-chroma-ref, e.g. narrow-luma-only) block, forcing UV_DC_PRED
-        // (rather than mirroring the luma mode) keeps this candidate's committed mbmi
-        // consistent with what a decoder derives for such a position (never signaled,
-        // stays at its default) - otherwise the leaked non-default uv_mode is read back as
-        // neighbor context (e.g. by get_cfl_ctx()) by later blocks, desyncing encoder and
-        // decoder CDF context selection.
-        cand_array[cand_total_cnt].mbmi.uv_mode     = ctx->has_uv ? (UV_PREDICTION_MODE)mbmi.mode : UV_DC_PRED;
-        cand_array[cand_total_cnt].mbmi.uv_mode_idx = get_uv_mode_idx_from_intra_list(
-            uv_intra_mode_list, cand_array[cand_total_cnt].mbmi.uv_mode);
-        cand_array[cand_total_cnt].mbmi.tx_partition_type[0]       = TX_PARTITION_NONE;
-        cand_array[cand_total_cnt].mbmi.angle_delta[PLANE_TYPE_Y]  = mbmi.angle_delta[PLANE_TYPE_Y];
-        cand_array[cand_total_cnt].mbmi.angle_delta[PLANE_TYPE_UV] = ctx->has_uv ? mbmi.angle_delta[PLANE_TYPE_Y] : 0;
-        cand_array[cand_total_cnt].mbmi.mrl_index                  = 0;
-        cand_array[cand_total_cnt].mbmi.multi_line_mrl             = 0;
-        cand_array[cand_total_cnt].mbmi.use_intra_dip              = 0;
-        cand_array[cand_total_cnt].mbmi.intra_dip_mode             = 0;
+        ModeDecisionCandidate* const mode_cand = &cand_array[cand_total_cnt];
+        if (ctx->defer_angular_cands && mbmi.angle_delta[PLANE_TYPE_Y] != 0) {
+            // Read to set the class of the candidate
+            mode_cand->mbmi.use_intrabc[xd->tree_type == CHROMA_PART] = 0;
+            mode_cand->mbmi.palette_mode_info.palette_size[0]         = 0;
+            mode_cand->mbmi.mrl_index                                 = 0;
+        } else if (cand_total_cnt) {
+            *mode_cand = cand_array[0];
+        }
+        set_intra_cand_mode(mode_cand, &mbmi, ctx->has_uv);
         INC_MD_CAND_CNT(cand_total_cnt, pcs->ppcs->max_can_count);
 
         // Inject DIP candidates if enabled and valid for the current mode
@@ -6675,11 +6721,6 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
             MB_MODE_INFO* const     mbmi           = &blk_ptr->mbmi;
             MB_MODE_INFO_EXT_FRAME* mbmi_ext_frame = &blk_ptr->mbmi_ext_frame;
 
-            memset(mbmi_ext_frame->ref_mv_stack[0], 0, sizeof(mbmi_ext_frame->ref_mv_stack[0]));
-            memset(mbmi_ext_frame->ref_mv_stack[1], 0, sizeof(mbmi_ext_frame->ref_mv_stack[1]));
-            mbmi_ext_frame->ref_mv_count[0] = 0;
-            mbmi_ext_frame->ref_mv_count[1] = 0;
-
             const MV_REFERENCE_FRAME rf[2]          = {mbmi->ref_frame[0], mbmi->ref_frame[1]};
             const int8_t             ref_frame_type = av2_ref_frame_type(rf);
             mbmi_ext_frame->mode_context            = mbmi->skip_mode ? 0 : ctx->mode_context[ref_frame_type];
@@ -6697,21 +6738,24 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
                        xd->ref_mv_stack[ref_frame_type],
                        sizeof(mbmi_ext_frame->ref_mv_stack[0]));
                 mbmi_ext_frame->ref_mv_count[0] = xd->ref_mv_count[ref_frame_type];
+                memset(mbmi_ext_frame->ref_mv_stack[1], 0, sizeof(mbmi_ext_frame->ref_mv_stack[1]));
+                mbmi_ext_frame->ref_mv_count[1] = 0;
             }
 
             if (is_intrabc_block(mbmi, xd->tree_type)) {
                 mbmi_ext_frame->ref_mv_stack[0][0].this_mv = mbmi->ref_bv;
             }
 
-            for (int warp_idx = 0; warp_idx < MAX_WARP_REF_CANDIDATES; ++warp_idx) {
-                mbmi_ext_frame->warp_param_stack[warp_idx].wm_params = default_warp_params;
-                mbmi_ext_frame->warp_param_stack[warp_idx].proj_type = PROJ_DEFAULT;
-            }
             // The warp reference lists exist for the single inter references only (not for compound, intra or TIP)
             if (ref_frame_type >= 0 && ref_frame_type < INTER_REFS_PER_FRAME) {
                 memcpy(mbmi_ext_frame->warp_param_stack,
                        xd->warp_param_stack[ref_frame_type],
                        sizeof(mbmi_ext_frame->warp_param_stack));
+            } else {
+                for (int warp_idx = 0; warp_idx < MAX_WARP_REF_CANDIDATES; ++warp_idx) {
+                    mbmi_ext_frame->warp_param_stack[warp_idx].wm_params = default_warp_params;
+                    mbmi_ext_frame->warp_param_stack[warp_idx].proj_type = PROJ_DEFAULT;
+                }
             }
         }
     }
@@ -6795,7 +6839,7 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
 
 #if TEMP_NO_RECON
         //CHKN revisit after creating the iTxfm function
-        {
+        if (svt_av2_md_keeps_blk_recon(ctx)) {
             // Copy reconstruction pixels from cand_bf->recon -> ctx->blk_ptr->recon_tmp or recon_pic
             const int y_w = ctx->blk_geom->bwidth;
             const int y_h = ctx->blk_geom->bheight;
