@@ -935,7 +935,9 @@ typedef struct PictureParentControlSet {
     int       avm_gfu_boost;
     // track pictures that are processd in two different TPL groups
     uint8_t tpl_src_data_ready;
-    bool    blk_lambda_tuning;
+    // Set once the picture is in a TPL group: until then pa_me_data->tpl_frame has the stats of another picture, or none
+    bool tpl_stats_ready;
+    bool blk_lambda_tuning;
     // Dynamic GOP
     PredStructure pred_structure;
     uint8_t       hierarchical_levels;

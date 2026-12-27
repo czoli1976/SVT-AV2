@@ -1029,6 +1029,7 @@ static SvtErrorType reset_pcs_av1(PictureParentControlSet* pcs) {
     pcs->tpl_disp_coded_sb_count = 0;
 
     pcs->tpl_src_data_ready  = 0;
+    pcs->tpl_stats_ready     = false;
     pcs->tf_motion_direction = -1;
 
     // Assign the film-grain random-seed
