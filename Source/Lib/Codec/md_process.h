@@ -805,6 +805,10 @@ typedef struct ModeDecisionContext {
     Fifo*                         mode_decision_configuration_input_fifo_ptr;
     Fifo*                         mode_decision_output_fifo_ptr;
     ModeDecisionCandidate*        fast_cand_array;
+    // When set, the angular CLASS_0 candidates (angle_delta != 0) hold only the fields that differ between the intra
+    // candidates; fill_angular_cand() copies the rest from intra_cand_base for those that MDS0 evaluates
+    bool                          defer_angular_cands;
+    ModeDecisionCandidate         intra_cand_base;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     ModeDecisionCandidateBuffer*  cand_bf_pool;
     SvtPicBufDescPool             cand_pred_pool;
