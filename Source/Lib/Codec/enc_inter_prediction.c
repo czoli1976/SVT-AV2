@@ -1046,18 +1046,16 @@ static void inter_pu_prediction_lbd(ModeDecisionContext* ctx, PictureControlSet*
         const InterpFilter ifs_best = xd->mi[0]->interp_fltr;
         cand->mbmi.interp_fltr      = ifs_best;
         cand_bf->fast_luma_rate += ifs_switchable_rate;
-        if (pu->ifs_keeps_pred && xd->plane[0].dst.buf8 == tmp_dst.plane[0]) {
-            for (int plane = 0; plane <= pu->plane_to; ++plane) {
-                const struct macroblockd_plane* pd = &xd->plane[plane];
-                for (int r = 0; r < pd->height; ++r) {
-                    svt_memcpy(dst.plane[plane] + (size_t)r * dst.stride[plane],
-                               tmp_dst.plane[plane] + (size_t)r * tmp_dst.stride[plane],
-                               (size_t)pd->width);
-                }
-            }
-        }
+        // ifs_pred is uninitialized storage. The search leaves the winner there when a later filter
+        // wins, and a skipped luma MC does not fill that luma. Copying it makes the recon, and a
+        // later frame's r0 beta, depend on the heap. Rebuild the chosen filter instead.
+        const bool winner_in_scratch = pu->ifs_keeps_pred && xd->plane[0].dst.buf8 == tmp_dst.plane[0];
         for (int plane = 0; pu->ifs_keeps_pred && plane <= pu->plane_to; ++plane) {
             aim_xd_dst8_to_cand_pred(xd, cand_bf, plane);
+        }
+        if (winner_in_scratch) {
+            av2_enc_build_inter_predictor_lbd(
+                pcs->ppcs->av2_cm, xd, xd->mi_row, xd->mi_col, pred_dst, pu->bsize, pu->plane_from, pu->plane_to);
         }
     }
 
@@ -1233,18 +1231,14 @@ static void inter_pu_prediction_hbd(ModeDecisionContext* ctx, PictureControlSet*
         const InterpFilter ifs_best = xd->mi[0]->interp_fltr;
         cand->mbmi.interp_fltr      = ifs_best;
         cand_bf->fast_luma_rate += ifs_switchable_rate;
-        if (pu->ifs_keeps_pred && xd->plane[0].dst.buf == tmp_dst.plane[0]) {
-            for (int plane = 0; plane <= pu->plane_to; ++plane) {
-                const struct macroblockd_plane* pd = &xd->plane[plane];
-                for (int r = 0; r < pd->height; ++r) {
-                    svt_memcpy(dst.plane[plane] + (size_t)r * dst.stride[plane],
-                               tmp_dst.plane[plane] + (size_t)r * tmp_dst.stride[plane],
-                               (size_t)pd->width * sizeof(uint16_t));
-                }
-            }
-        }
+        // Same as the 8-bit path: do not publish ifs_pred. A skipped luma MC leaves it uninitialized.
+        const bool winner_in_scratch = pu->ifs_keeps_pred && xd->plane[0].dst.buf == tmp_dst.plane[0];
         for (int plane = 0; pu->ifs_keeps_pred && plane <= pu->plane_to; ++plane) {
             aim_xd_dst16_to_cand_pred(xd, cand_bf, plane);
+        }
+        if (winner_in_scratch) {
+            av2_enc_build_inter_predictor(
+                pcs->ppcs->av2_cm, xd, xd->mi_row, xd->mi_col, pred_dst, pu->bsize, pu->plane_from, pu->plane_to);
         }
     }
 
@@ -1313,8 +1307,10 @@ SvtErrorType svt_aom_inter_pu_prediction_av2(uint8_t hbd_md, ModeDecisionContext
 
     const MB_MODE_INFO* const mi = xd->mi[0];
     // The predictions that can be kept: not those staged in another buffer, nor blended with a mask of the last one
+    // Masked compound chroma is built from the luma mask. Skipping luma MC leaves that mask stale,
+    // so those predictions are rebuilt below instead of kept from the search.
     const bool ifs_keeps_pred = ifs_runs && !mi->bawp_flag[0] && !is_interintra_pred(mi) &&
-        mi->interinter_comp.type != COMPOUND_DIFFWTD;
+        !(has_second_ref(mi) && is_masked_compound_type(mi->interinter_comp.type));
     const InterPuParams pu = {
         .bsize         = xd->mi[0]->sb_type[xd->tree_type == CHROMA_PART],
         .plane_from    = ctx->uv_inter_comp_only ? 1 : 0,
