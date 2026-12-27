@@ -649,7 +649,7 @@ static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlS
     if (reuse_dist) {
         copy_cand_to_xd(cand_bf, &ctx->av2x->e_mbd);
         cand_bf->luma_pred_skipped = true;
-    } else {
+    } else if (!dist_entry || ctx->hbd_md || ctx->mds_do_chroma || !svt_av2_plain_luma_pred(pcs, ctx, cand_bf)) {
         product_prediction_fun_table[is_inter_mode(cand->mbmi.mode) ||
                                      is_intrabc_block(&cand->mbmi, ctx->av2x->e_mbd.tree_type)](
             ctx->hbd_md, ctx, pcs, cand_bf);
@@ -3270,6 +3270,7 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
         ctx->mds0_best_cost_per_class[cand_class_it] = (uint64_t)~0;
     }
+    ctx->comp_conv_cache->cnt  = 0;
     ctx->mds0_best_cost        = (uint64_t)~0;
     ctx->mds0_best_intra_dist  = UINT64_MAX;
     ctx->mds0_best_inter_dist  = UINT64_MAX;

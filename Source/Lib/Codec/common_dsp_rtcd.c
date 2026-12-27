@@ -1411,6 +1411,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_SSE41_AVX2(fwd_stxfm, fwd_stxfm_c, fwd_stxfm_sse4_1, fwd_stxfm_avx2);
     SET_SSE41_AVX2(av2_highbd_inv_txfm_add, av2_highbd_inv_txfm_add_c, av2_highbd_inv_txfm_add_sse4_1, av2_highbd_inv_txfm_add_avx2);
     SET_AVX2(av2_lossless_inv_idtx_add, av2_lossless_inv_idtx_add_c, av2_lossless_inv_idtx_add_avx2);
+    SET_ONLY_C(svt_av2_average_pred, svt_av2_average_pred_c);
+    SET_ONLY_C(svt_av2_average_conv, svt_av2_average_conv_c);
     SET_AVX2(av2_lossless_inv_idtx_add_lbd, av2_lossless_inv_idtx_add_lbd_c, av2_lossless_inv_idtx_add_lbd_avx2);
     SET_SSE41_AVX2(inv_stxfm, inv_stxfm_c, inv_stxfm_sse4_1, inv_stxfm_avx2);
     SET_AVX2(inv_txfm, inv_txfm_c, inv_txfm_avx2);
@@ -2332,6 +2334,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(fwd_stxfm, fwd_stxfm_c);
     SET_ONLY_C(av2_highbd_inv_txfm_add, av2_highbd_inv_txfm_add_c);
     SET_ONLY_C(av2_lossless_inv_idtx_add, av2_lossless_inv_idtx_add_c);
+    SET_NEON(svt_av2_average_pred, svt_av2_average_pred_c, svt_av2_average_pred_neon);
+    SET_NEON(svt_av2_average_conv, svt_av2_average_conv_c, svt_av2_average_conv_neon);
     SET_ONLY_C(av2_lossless_inv_idtx_add_lbd, av2_lossless_inv_idtx_add_lbd_c);
     SET_ONLY_C(inv_stxfm, inv_stxfm_c);
     SET_ONLY_C(inv_txfm, inv_txfm_c);
@@ -3241,6 +3245,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(fwd_stxfm, fwd_stxfm_c);
     SET_ONLY_C(av2_highbd_inv_txfm_add, av2_highbd_inv_txfm_add_c);
     SET_ONLY_C(av2_lossless_inv_idtx_add, av2_lossless_inv_idtx_add_c);
+    SET_ONLY_C(svt_av2_average_pred, svt_av2_average_pred_c);
+    SET_ONLY_C(svt_av2_average_conv, svt_av2_average_conv_c);
     SET_ONLY_C(av2_lossless_inv_idtx_add_lbd, av2_lossless_inv_idtx_add_lbd_c);
     SET_ONLY_C(inv_stxfm, inv_stxfm_c);
     SET_ONLY_C(inv_txfm, inv_txfm_c);

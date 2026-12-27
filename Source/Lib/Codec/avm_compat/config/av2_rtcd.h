@@ -880,6 +880,19 @@ void fwd_txfm_avx2(const int16_t* resi, tran_low_t* coeff, int diff_stride, Txfm
 void fwd_txfm_avx512(const int16_t* resi, tran_low_t* coeff, int diff_stride, TxfmParam* txfm_param);
 RTCD_EXTERN void (*fwd_txfm)(const int16_t* resi, tran_low_t* coeff, int diff_stride, TxfmParam* txfm_param);
 
+// Rounded average of two 8-bit predictions
+void svt_av2_average_pred_c(uint8_t* dst, int dst_stride, const uint8_t* a, int a_stride, const uint8_t* b,
+                            int b_stride, int w, int h);
+void svt_av2_average_pred_neon(uint8_t* dst, int dst_stride, const uint8_t* a, int a_stride, const uint8_t* b,
+                               int b_stride, int w, int h);
+RTCD_EXTERN void (*svt_av2_average_pred)(uint8_t* dst, int dst_stride, const uint8_t* a, int a_stride,
+                                         const uint8_t* b, int b_stride, int w, int h);
+// Prediction from the average of two 8-bit compound convolution outputs of stride w
+void svt_av2_average_conv_c(uint8_t* dst, int dst_stride, const uint16_t* a, const uint16_t* b, int w, int h);
+void svt_av2_average_conv_neon(uint8_t* dst, int dst_stride, const uint16_t* a, const uint16_t* b, int w, int h);
+RTCD_EXTERN void (*svt_av2_average_conv)(uint8_t* dst, int dst_stride, const uint16_t* a, const uint16_t* b, int w,
+                                         int h);
+
 void fwd_stxfm_c(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx, const int size,
                  const int bd);
 void fwd_stxfm_sse4_1(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx,
