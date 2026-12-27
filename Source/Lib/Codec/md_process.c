@@ -798,8 +798,6 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
 
     ctx->ifs_pred_stride = sb_size;
     SVT_MALLOC_ALIGNED(ctx->ifs_pred, 3 * sb_size * sb_size * sample_bytes);
-    // The filter search reads this before it has written every byte. Zero keeps that read off the heap.
-    memset(ctx->ifs_pred, 0, 3 * (size_t)sb_size * sb_size * sample_bytes);
 
     // Fast Candidate Array
     uint16_t max_can_count = svt_aom_get_max_can_count(enc_mode);
