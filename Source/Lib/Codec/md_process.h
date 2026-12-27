@@ -709,6 +709,7 @@ typedef struct PC_TREE {
     BlkStruct*      blk_data; // valid only when partition == PARTITION_NONE
     struct PC_TREE* split[ALL_PARTITION_TYPES]
                          [4]; // allocated on the fly (see svt_aom_alloc_pc_tree_node); NULL until needed
+    uint16_t        split_shapes; // bit p is set if split[p] may hold nodes
     int             index; // should be written once when struct is initialized, then never overwritten
     struct PC_TREE* parent; // this_pc_tree->parent->split[this_pc_tree->index] == this_pc_tree
     // Recursion depth of this node in the partition search (root == 0, incremented by 1 per
