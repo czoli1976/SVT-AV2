@@ -1,3 +1,5 @@
 reviews:
   auto_approvals:
     enabled: true
+  auto_review:
+    drafts: true
