@@ -493,6 +493,7 @@ static void tpl_init_frame_stats(PictureParentControlSet* pcs) {
     for (int ref = 0; ref < REF_FRAMES; ref++) {
         tpl_frame->ref_map_index[ref] = ref < num_refs ? pcs->tpl_data.ref_tpl_group_idx[ref] : -1;
     }
+    pcs->tpl_stats_ready = true;
 }
 
 /*
