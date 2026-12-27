@@ -1499,9 +1499,15 @@ static int md_subpel_search(SUBPEL_STAGE       search_stage, //ME or PME
         subpel_start_mv.row += sub_mv_offset.row;
     }
 
+    // svt_aom_sig_deriv_enc_dec_rtc() gives both passes the same sub-pel level only for
+    // RTC M0-M1 (level 3) and RTC M10 and above (level 6). Any other preset, including
+    // random access at M5, runs the search itself.
+    const bool subpel_cache_on = pcs->scs->static_config.rtc &&
+        (pcs->enc_mode <= ENC_M1 || pcs->enc_mode >= ENC_M10) &&
+        pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON;
     SubpelCacheEntry* cached = NULL;
     SubpelSearchKey   key;
-    if (pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON) {
+    if (subpel_cache_on) {
         key                = (SubpelSearchKey){.sb_id          = ctx->subpel_cache_sb_id,
                                                .blk_org_x      = (uint16_t)ctx->blk_org_x,
                                                .blk_org_y      = (uint16_t)ctx->blk_org_y,

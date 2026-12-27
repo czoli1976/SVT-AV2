@@ -1873,7 +1873,11 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             // from the SB entry state.
                             md_ctx->pd_pass = PD_PASS_0;
                             md_ctx->mds0_dist_cache_sb_id++;
-                            md_ctx->subpel_cache_sb_id++;
+                            // Keep this id in step with subpel_cache_on in md_subpel_search().
+                            if (pcs->scs->static_config.rtc &&
+                                (pcs->enc_mode <= ENC_M1 || pcs->enc_mode >= ENC_M10)) {
+                                md_ctx->subpel_cache_sb_id++;
+                            }
                             sig_deriv_enc_dec(scs, pcs, md_ctx);
 
                             // Save the SB entry neighbour state before PD_PASS_0 modifies it.
