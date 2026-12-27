@@ -1672,13 +1672,16 @@ static void rtc_update_config(PictureControlSet* pcs, SequenceControlSet* scs) {
         set_rc_buffer_sizes(scs);
         svt_av2_new_framerate(
             scs, (double)scs->static_config.frame_rate_numerator / scs->static_config.frame_rate_denominator);
-        if (rc->avg_frame_bandwidth > last_budget && last_budget > 0) {
-            // Let the q-index go down at once by what the new bitrate or frame rate allows
-            const int step = (int)(RTC_QINDEX_PER_OCTAVE * log2((double)rc->avg_frame_bandwidth / last_budget) /
+        if (rc->avg_frame_bandwidth != last_budget && last_budget > 0 && rc->avg_frame_bandwidth > 0) {
+            // Move the Q history with the budget in either direction. Old credit
+            // cannot finance a burst at a newly reduced link rate. Actual debt
+            // is retained: changing the target does not drain the sender queue.
+            const int step = (int)(RTC_QINDEX_PER_OCTAVE * log2((double)last_budget / rc->avg_frame_bandwidth) /
                                    RTC_RATE_EXPONENT);
             for (int i = 0; i < RTC_RC_CLASSES; i++) {
-                rtc->last_qindex[i] = AOMMAX(rtc->last_qindex[i] - step, 0);
+                rtc->last_qindex[i] = clamp_qindex(scs, rtc->last_qindex[i] + step);
             }
+            rtc->queue_bits = AOMMAX(rtc->queue_bits, -(int64_t)RTC_MAX_CREDIT_FRAMES * rc->avg_frame_bandwidth);
         }
     }
 }
@@ -1725,9 +1728,19 @@ void svt_av2_rc_calc_qindex_rtc(PictureControlSet* pcs, SequenceControlSet* scs)
     const SvtBitDepth bit_depth   = scs->static_config.encoder_bit_depth;
     ppcs->this_frame_target = ppcs->base_frame_target = (int)AOMMIN(rtc_frame_target(ppcs), INT_MAX);
 
+    // A blank opening is not a useful estimate of the next key frame. Keep the
+    // cold-start model available for keys and for abrupt increases in ME error.
+    const double initial_complexity = RTC_FIRST_KEY_BPP * rtc->width * rtc->height *
+        rtc_rate_quantizer(RTC_FIRST_KEY_QINDEX, bit_depth);
     double complexity = rtc->complexity[frame_class];
-    if (frame_class == 0 && complexity <= 0) {
-        complexity = RTC_FIRST_KEY_BPP * rtc->width * rtc->height * rtc_rate_quantizer(RTC_FIRST_KEY_QINDEX, bit_depth);
+    if (frame_class == 0) {
+        complexity = AOMMAX(complexity, initial_complexity);
+    } else if (rtc->motion[frame_class] > 0 && rc->cur_avg_base_me_dist > 1000 &&
+               rc->cur_avg_base_me_dist + 1.0 > 4.0 * rtc->motion[frame_class]) {
+        // The learned model describes a different scene. Bootstrap this class
+        // again rather than spending the queue on a near-lossless transition.
+        complexity = rtc->complexity[frame_class] = AOMMAX(complexity, initial_complexity);
+        rtc->motion[frame_class] = rc->cur_avg_base_me_dist + 1.0;
     }
 
     int qindex;
@@ -1747,6 +1760,11 @@ void svt_av2_rc_calc_qindex_rtc(PictureControlSet* pcs, SequenceControlSet* scs)
         qindex = low;
         if (frame_class > 0) {
             qindex = AOMMAX(qindex, rtc->last_qindex[frame_class] - RTC_MAX_QINDEX_DECREASE);
+            // A full virtual buffer is not a reason to improve quality. Keep
+            // recovery monotonic until the excess above the optimal level drains.
+            if (rtc->queue_bits > rc->maximum_buffer_size - rc->optimal_buffer_level) {
+                qindex = AOMMAX(qindex, rtc->last_qindex[frame_class]);
+            }
         }
     } else {
         // First frame of the layer
@@ -1781,6 +1799,13 @@ void svt_av2_rc_postencode_update_rtc(PictureParentControlSet* ppcs) {
     const double expected         = rtc->complexity[frame_class] * rtc_motion_ratio(rc, frame_class);
     rtc->complexity[frame_class]  = expected > 0 ? expected * pow(observed / expected, observed > expected ? 0.6 : 0.5)
                                                  : observed;
+    // As in RTC overshoot recovery, repair a badly underestimated model at
+    // once. Gradual filtering otherwise repeats the overshoot on following
+    // reference frames. Never discard an encoded reference to hide the debt.
+    if (ppcs->projected_frame_size > 2.0 * ppcs->this_frame_target &&
+        ppcs->projected_frame_size > 2.0 * rc->avg_frame_bandwidth) {
+        rtc->complexity[frame_class] = AOMMAX(rtc->complexity[frame_class], observed);
+    }
     rtc->motion[frame_class]      = frame_class == 0 ? 0 : rc->cur_avg_base_me_dist + 1.0;
     rtc->last_qindex[frame_class] = qindex;
 
