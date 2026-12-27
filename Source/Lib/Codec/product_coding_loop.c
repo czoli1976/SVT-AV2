@@ -5200,6 +5200,8 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     bool           first_shape_tested = false;
     // snapshot of the banks of the node entry (no copy until they change), released after its last use below
     BankSave*      bank_before_shapes    = svt_aom_bank_snapshot(ctx);
+    // the split shape whose sub-blocks were the last to commit their state, PARTITION_INVALID if it was cut short
+    PARTITION_TYPE committed_partition = PARTITION_INVALID;
     const uint64_t bank_id_before_shapes = ctx->bank_id;
     // Private neighbour-array scratch slot for THIS recursion frame. Must be depth-indexed (not a
     // single shared slot) since children recursed into below (svt_aom_pick_partition) may
@@ -5359,6 +5361,7 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             }
             // searched only once a sub-block gets past the split cost checks above
             part_searched[partition] = true;
+            committed_partition      = PARTITION_INVALID;
 
             if (first_shape_tested && i == 0) {
                 //each shape should start with the same ref_mv_bank and warp_param_bank (the same as the square).
@@ -5512,6 +5515,9 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
         first_shape_tested       = true;
         part_cost[partition]     = partition_cost;
         part_complete[partition] = valid_partition;
+        if (valid_partition && partition != PARTITION_NONE) {
+            committed_partition = partition;
+        }
 
         const PARTITION_TYPE prev_best_partition = best_partition;
         if (valid_partition) {
@@ -5567,9 +5573,12 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     // testing later shapes (e.g. VERT, tested after HORZ) recurses into their own subblocks, which
     // commit their own data into the same shared neighbour arrays/mi_grid as soon as they resolve
     // to PARTITION_NONE - potentially overwriting data already committed by an earlier, ultimately
-    // winning shape's subblocks. Only skip this if no partition was found valid at all.
+    // winning shape's subblocks. Skip this if no partition was found valid at all, or if the sub-blocks of the chosen
+    // shape were the last to commit: the state is already theirs.
     if (pc_tree->partition != PARTITION_INVALID) {
-        md_update_all_neighbour_arrays_recursive(pcs, ctx, pc_tree);
+        if (pc_tree->partition != committed_partition || cm->seq_params.enable_extended_sdp) {
+            md_update_all_neighbour_arrays_recursive(pcs, ctx, pc_tree);
+        }
         // remember this block's partition for its next visit in this pass
         if (reuse_prev) {
             uint8_t* const entry = prev_partition_entry(ctx, pc_tree, in_intra_region);
