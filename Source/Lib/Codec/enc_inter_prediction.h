@@ -36,6 +36,7 @@ SvtErrorType svt_aom_inter_pu_prediction_av2(uint8_t hbd_md, struct ModeDecision
 
 void copy_cand_to_xd(ModeDecisionCandidateBuffer* cand_bf, MACROBLOCKD* xd);
 bool is_plain_single_pred(const MACROBLOCKD* xd, const MB_MODE_INFO* mi);
+bool is_plain_average_pred(const AV2_COMMON* cm, const MACROBLOCKD* xd, const MB_MODE_INFO* mi);
 
 PictureBufferDesc* svt_aom_get_ref_pic_buffer(PictureControlSet* pcs, MV_REFERENCE_FRAME rf);
 // 16-bit (uint16_t per sample) copy of the reference, which the AVM prediction and sub-pel
