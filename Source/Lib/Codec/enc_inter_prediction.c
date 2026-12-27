@@ -1120,6 +1120,117 @@ bool is_plain_average_pred(const AV2_COMMON* cm, const MACROBLOCKD* xd, const MB
         xd->global_motion[mi->ref_frame[1]].wmtype <= TRANSLATION && !opfl_allowed_cur_pred_mode(cm, xd, mi);
 }
 
+void svt_av2_average_pred_c(uint8_t* dst, int dst_stride, const uint8_t* a, int a_stride, const uint8_t* b,
+                            int b_stride, int w, int h) {
+    for (int y = 0; y < h; y++, dst += dst_stride, a += a_stride, b += b_stride) {
+        for (int x = 0; x < w; x++) {
+            dst[x] = (uint8_t)((a[x] + b[x] + 1) >> 1);
+        }
+    }
+}
+
+void svt_av2_average_conv_c(uint8_t* dst, int dst_stride, const uint16_t* a, const uint16_t* b, int w, int h) {
+    const int offset_bits  = 8 + 2 * FILTER_BITS - ROUND0_BITS;
+    const int round_offset = (1 << (offset_bits - COMPOUND_ROUND1_BITS)) +
+        (1 << (offset_bits - COMPOUND_ROUND1_BITS - 1));
+    for (int y = 0; y < h; y++, dst += dst_stride, a += w, b += w) {
+        for (int x = 0; x < w; x++) {
+            const int sum = ((a[x] + b[x]) >> 1) - round_offset;
+            dst[x]        = clip_pixel(ROUND_POWER_OF_TWO(sum, FILTER_BITS - ROUND0_BITS));
+        }
+    }
+}
+
+// The compound convolution output of a reference block, from the cache if the block already has it. keep is an output
+// that must not be replaced
+static const uint16_t* get_comp_conv(CompConvCache* cache, const uint16_t* keep, const MB_MODE_INFO* mi, int ref, const uint8_t* src,
+                                     int src_stride, int subpel_x, int subpel_y, int w, int h,
+                                     const InterpFilterParams* filters[2]) {
+    const uint32_t cnt = MIN(cache->cnt, COMP_CONV_CACHE_SIZE);
+    for (uint32_t i = 0; i < cnt; i++) {
+        if (cache->key[i].mv.as_int == mi->mv[ref].as_int && cache->key[i].ref == mi->ref_frame[ref] &&
+            cache->key[i].filter == mi->interp_fltr) {
+            return cache->buf[i];
+        }
+    }
+    if (cache->buf[cache->cnt % COMP_CONV_CACHE_SIZE] == keep) {
+        cache->cnt++;
+    }
+    const uint32_t i     = cache->cnt++ % COMP_CONV_CACHE_SIZE;
+    cache->key[i].mv     = mi->mv[ref];
+    cache->key[i].ref    = mi->ref_frame[ref];
+    cache->key[i].filter = mi->interp_fltr;
+    ConvolveParams conv_params = get_conv_params_no_round(0, AVM_PLANE_Y, cache->buf[i], w, 1, 8);
+    av2_convolve_2d_facade_lbd(src, src_stride, NULL, 0, w, h, filters, subpel_x, subpel_y, &conv_params);
+    return cache->buf[i];
+}
+
+// Luma prediction of a translation or of the average of two (is_plain_single_pred(), is_plain_average_pred()) without
+// the set-up of the general path, for 8-bit MDS0. Returns false, with nothing done, for a reference block that reaches
+// outside the picture.
+bool svt_av2_plain_luma_pred(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf) {
+    const MB_MODE_INFO* const mi      = &cand_bf->cand->mbmi;
+    const BLOCK_SIZE          bsize   = ctx->blk_geom->bsize;
+    const int                 w       = block_size_wide[bsize];
+    const int                 h       = block_size_high[bsize];
+    const int                 average = has_second_ref(mi);
+    if (w > 64 || h > 64) {
+        return false;
+    }
+    const uint8_t* src[2];
+    int            stride[2], subpel_x[2], subpel_y[2];
+    for (int ref = 0; ref < 1 + average; ref++) {
+        const PictureBufferDesc* const ref_pic = svt_aom_get_ref_pic8_buffer(pcs, mi->ref_frame[ref]);
+        const MV                       mv      = convert_mv_to_1_16th_pel(&mi->mv[ref].as_mv);
+        const int                      x       = (int)ctx->blk_org_x + (mv.col >> SUBPEL_BITS);
+        const int                      y       = (int)ctx->blk_org_y + (mv.row >> SUBPEL_BITS);
+        // As is_out_of_frame_block(): inside, no MV is clamped and the average has no border mask
+        if (x < 0 || y < 0 || x + w > (int)ref_pic->width || y + h > (int)ref_pic->height) {
+            return false;
+        }
+        src[ref]      = ref_pic->y_buffer + (size_t)y * ref_pic->y_stride + x;
+        stride[ref]   = ref_pic->y_stride;
+        subpel_x[ref] = mv.col & SUBPEL_MASK;
+        subpel_y[ref] = mv.row & SUBPEL_MASK;
+    }
+    MACROBLOCKD* const xd         = &ctx->av2x->e_mbd;
+    uint8_t* const     dst        = cand_bf->pred->y_buffer;
+    const int          dst_stride = cand_bf->pred->y_stride;
+    copy_cand_to_xd(cand_bf, xd);
+    const InterpFilterParams* filters[2] = {av2_get_interp_filter_params_with_block_size(mi->interp_fltr, w),
+                                            av2_get_interp_filter_params_with_block_size(mi->interp_fltr, h)};
+    if (!average) {
+        ConvolveParams conv_params = get_conv_params_no_round(0, AVM_PLANE_Y, NULL, 0, 0, 8);
+        av2_convolve_2d_facade_lbd(
+            src[0], stride[0], dst, dst_stride, w, h, filters, subpel_x[0], subpel_y[0], &conv_params);
+    } else if (!(subpel_x[0] | subpel_y[0] | subpel_x[1] | subpel_y[1])) {
+        svt_av2_average_pred(dst, dst_stride, src[0], stride[0], src[1], stride[1], w, h);
+    } else {
+        const uint16_t* conv[2] = {NULL, NULL};
+        for (int ref = 0; ref < 2; ref++) {
+            conv[ref] = get_comp_conv(ctx->comp_conv_cache,
+                                      conv[0],
+                                      mi,
+                                      ref,
+                                      src[ref],
+                                      stride[ref],
+                                      subpel_x[ref],
+                                      subpel_y[ref],
+                                      w,
+                                      h,
+                                      filters);
+        }
+        svt_av2_average_conv(dst, dst_stride, conv[0], conv[1], w, h);
+    }
+    ctx->tip_md0_approx        = false;
+    cand_bf->pred_without_opfl = false;
+    cand_bf->luma_pred_skipped = false;
+    cand_bf->luma_pred_valid   = !average;
+    cand_bf->luma_pred_filter  = mi->interp_fltr;
+    cand_bf->luma_pred_mv      = mi->mv[0];
+    return true;
+}
+
 // 10-bit encodes predict at 16 bits, straight into cand_bf->pred, IntraBC from the 16-bit recon. xd holds the 16-bit
 // references (or the recon for IntraBC) and the 16-bit destination.
 static void inter_pu_prediction_hbd(ModeDecisionContext* ctx, PictureControlSet* pcs,

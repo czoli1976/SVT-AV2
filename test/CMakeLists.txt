@@ -99,6 +99,7 @@ set(multi_arch_files
     AvmTxbInitLevelsSignsTest.cc
     BlockErrorTest.cc
     CflPredictTest.cc
+    CompoundAverageTest.cc
     CompoundUtilTest.cc
     Convolve2dSrPerfTest.cc
     Convolve8Test.cc
