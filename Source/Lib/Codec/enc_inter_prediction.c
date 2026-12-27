@@ -1111,6 +1111,15 @@ bool is_plain_single_pred(const MACROBLOCKD* xd, const MB_MODE_INFO* mi) {
         !is_nontrans_global_motion(xd, mi);
 }
 
+// The average of two translations: the block, the references, the MVs and the filter give the prediction
+bool is_plain_average_pred(const AV2_COMMON* cm, const MACROBLOCKD* xd, const MB_MODE_INFO* mi) {
+    return is_inter_mode(mi->mode) && has_second_ref(mi) && !is_tip_ref_frame(mi->ref_frame[0]) &&
+        mi->motion_mode == SIMPLE_TRANSLATION && mi->interinter_comp.type == COMPOUND_AVERAGE &&
+        mi->cwp_idx == CWP_EQUAL && !mi->bawp_flag[0] && !mi->refinemv_flag &&
+        !mi->use_intrabc[xd->tree_type == CHROMA_PART] && xd->global_motion[mi->ref_frame[0]].wmtype <= TRANSLATION &&
+        xd->global_motion[mi->ref_frame[1]].wmtype <= TRANSLATION && !opfl_allowed_cur_pred_mode(cm, xd, mi);
+}
+
 // 10-bit encodes predict at 16 bits, straight into cand_bf->pred, IntraBC from the 16-bit recon. xd holds the 16-bit
 // references (or the recon for IntraBC) and the 16-bit destination.
 static void inter_pu_prediction_hbd(ModeDecisionContext* ctx, PictureControlSet* pcs,

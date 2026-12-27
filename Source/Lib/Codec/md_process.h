@@ -800,10 +800,13 @@ static INLINE int md_mode_cache_step(int side_mi) {
 }
 
 // MDS0 distortion of a single-reference translation in PD_PASS_0, reused by PD_PASS_1 for the same prediction
-#define MDS0_DIST_CACHE_SIZE 256
+// (also of the average of two translations)
+#define MDS0_DIST_CACHE_LOG2 10
+#define MDS0_DIST_CACHE_SIZE (1 << MDS0_DIST_CACHE_LOG2)
 
 typedef struct Mds0DistCacheEntry {
     uint64_t mv;
+    uint64_t mv1;
     uint32_t sb_id;
     uint32_t dist;
     uint16_t blk_org_x;
