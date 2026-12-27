@@ -799,12 +799,31 @@ static INLINE int md_mode_cache_step(int side_mi) {
     return side_mi <= 2 ? 1 : side_mi <= 8 ? side_mi / 4 : side_mi / 2;
 }
 
+// MDS0 distortion of a single-reference translation in PD_PASS_0, reused by PD_PASS_1 for the same prediction
+#define MDS0_DIST_CACHE_SIZE 256
+
+typedef struct Mds0DistCacheEntry {
+    uint64_t mv;
+    uint32_t sb_id;
+    uint32_t dist;
+    uint16_t blk_org_x;
+    uint16_t blk_org_y;
+    uint8_t  bsize;
+    int8_t   ref;
+    uint8_t  filter;
+    uint8_t  hbd;
+} Mds0DistCacheEntry;
+
 typedef struct ModeDecisionContext {
     Dctor dctor;
 
     Fifo*                         mode_decision_configuration_input_fifo_ptr;
     Fifo*                         mode_decision_output_fifo_ptr;
     ModeDecisionCandidate*        fast_cand_array;
+    // When set, the angular CLASS_0 candidates (angle_delta != 0) hold only the fields that differ between the intra
+    // candidates; fill_angular_cand() copies the rest from intra_cand_base for those that MDS0 evaluates
+    bool                          defer_angular_cands;
+    ModeDecisionCandidate         intra_cand_base;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     ModeDecisionCandidateBuffer*  cand_bf_pool;
     SvtPicBufDescPool             cand_pred_pool;
@@ -1136,6 +1155,12 @@ typedef struct ModeDecisionContext {
     uint16_t best_fp_mvp_idx[INTER_REFS_PER_FRAME];
     uint32_t best_fp_mvp_dist[INTER_REFS_PER_FRAME];
     uint32_t fp_me_dist[INTER_REFS_PER_FRAME];
+    // Advanced once per superblock, before PD_PASS_0, so a later superblock does not match an earlier distortion
+    uint32_t           mds0_dist_cache_sb_id;
+    Mds0DistCacheEntry mds0_dist_cache[MDS0_DIST_CACHE_SIZE];
+    // Predictions of the interpolation filter search (3 planes of the SB size, 8-bit encodes store 8-bit samples)
+    uint8_t* ifs_pred;
+    uint16_t ifs_pred_stride;
     // Start/end position for MD sparse search
     int16_t  sprs_lev0_start_x;
     int16_t  sprs_lev0_end_x;
@@ -1265,6 +1290,8 @@ static inline void svt_aom_invalidate_recon_map(ModeDecisionContext* ctx) {
 
 // True when the deblock-aware partition search needs MD's per-block recon (recon_tmp + recon picture).
 bool svt_av2_md_dlk_rd_recon(const PictureControlSet* pcs, const ModeDecisionContext* ctx);
+// False when only the edges of the recon of a block are read: PD_PASS_0 has no tool that reads the recon picture
+bool svt_av2_md_keeps_blk_recon(const ModeDecisionContext* ctx);
 
 /**************************************
  * Extern Function Declarations
