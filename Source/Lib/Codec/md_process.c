@@ -529,7 +529,10 @@ static void reset_pc_tree_node_recursive(PC_TREE* pc_tree) {
     pc_tree->best_split_rdc.rd_cost = 0;
     pc_tree->tested_blk             = false;
 
-    for (int partition = 0; partition < ALL_PARTITION_TYPES; ++partition) {
+    for (int partition = 0; pc_tree->split_shapes >> partition; ++partition) {
+        if (!(pc_tree->split_shapes & (1 << partition))) {
+            continue;
+        }
         for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
             reset_pc_tree_node_recursive(pc_tree->split[partition][i]);
         }
@@ -553,7 +556,10 @@ static void free_pc_tree_node_recursive(PC_TREE* pc_tree) {
     free_pc_tree_node_recursive(pc_tree->region_luma);
     free_pc_tree_node_recursive(pc_tree->region_chroma);
 
-    for (int partition = 0; partition < ALL_PARTITION_TYPES; ++partition) {
+    for (int partition = 0; pc_tree->split_shapes >> partition; ++partition) {
+        if (!(pc_tree->split_shapes & (1 << partition))) {
+            continue;
+        }
         for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
             free_pc_tree_node_recursive(pc_tree->split[partition][i]);
         }
@@ -579,7 +585,10 @@ void svt_aom_free_pc_tree_blk_data(PC_TREE* pc_tree, bool keep_regions) {
     if (!keep_regions) {
         svt_aom_free_pc_tree_regions(pc_tree);
     }
-    for (int partition = 0; partition < ALL_PARTITION_TYPES; ++partition) {
+    for (int partition = 0; pc_tree->split_shapes >> partition; ++partition) {
+        if (!(pc_tree->split_shapes & (1 << partition))) {
+            continue;
+        }
         for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
             svt_aom_free_pc_tree_blk_data(pc_tree->split[partition][i], false);
         }
@@ -599,9 +608,10 @@ void svt_aom_free_pc_tree(ModeDecisionContext* ctx) {
 }
 
 void svt_aom_free_pc_tree_shape(PC_TREE* pc_tree, PARTITION_TYPE partition) {
-    if (partition == PARTITION_NONE || partition == PARTITION_INVALID) {
+    if (partition == PARTITION_NONE || partition == PARTITION_INVALID || !(pc_tree->split_shapes & (1 << partition))) {
         return;
     }
+    pc_tree->split_shapes &= ~(1 << partition);
     for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
         free_pc_tree_node_recursive(pc_tree->split[partition][i]);
         pc_tree->split[partition][i] = NULL;

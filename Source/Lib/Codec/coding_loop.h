@@ -38,7 +38,10 @@ void svt_aom_encode_sb(SequenceControlSet* scs, PictureControlSet* pcs, EncDecCo
 // Shared AV2 partition-geometry helpers
 void svt_aom_get_av2_partition_subblock_info(int index, BLOCK_SIZE bsize, PARTITION_TYPE partition, int* mi_row_offset,
                                              int* mi_col_offset, BLOCK_SIZE* subsize);
-int  svt_aom_num_av2_partition_subblocks(PARTITION_TYPE partition);
+// Returns the number of sub-blocks in the passed AV2 partition type
+static inline int svt_aom_num_av2_partition_subblocks(PARTITION_TYPE partition) {
+    return partition == PARTITION_NONE ? 1 : partition <= PARTITION_VERT ? 2 : 4;
+}
 // Multi-Pass PD: copy the neighbour-array state for pc_tree's
 void svt_aom_copy_neighbour_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t src_idx, uint32_t dst_idx,
                                    PC_TREE* pc_tree);
