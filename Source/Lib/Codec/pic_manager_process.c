@@ -1119,6 +1119,14 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
                     cur_ref->width       = ref_obj->mi_cols << MI_SIZE_LOG2;
                     // The embedded layer of a reference is its view, as the decoder's init_ref_map_pair() sets it
                     cur_ref->mlayer_id = ref_obj->view_id;
+                    // Only the first slot of a repeated frame is used for inference, as in init_ref_map_pair()
+                    cur_ref->ref_frame_for_inference = 1;
+                    for (int slot = 0; slot < get_ref_frame_map_idx(av2_cm, ref); slot++) {
+                        if (entry_ppcs->dpb_ref_valid[slot] && entry_ppcs->dpb_picture_number[slot] == ref_poc &&
+                            entry_ppcs->dpb_view[slot] == ref_view) {
+                            cur_ref->ref_frame_for_inference = -1;
+                        }
+                    }
 
 #if DEBUG_SFRAME
                     if (scs->static_config.pass != ENC_FIRST_PASS) {
@@ -1158,8 +1166,6 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
             rc_tasks->pcs_wrapper      = child_pcs->c_pcs_wrapper_ptr;
             rc_tasks->task_type        = RC_INPUT;
 
-            // Post the Full Results Object
-            svt_post_full_object(out_results_wrapper);
             // Remove the Input Entry from the Input Queue
             input_entry->input_object_ptr = NULL;
             // The dependent views of a started view-0 picture may start from now on: rescan the input list for them
@@ -1185,6 +1191,9 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
                 }
             }
             svt_release_mutex(enc_ctx->ref_pic_list_mutex);
+
+            // Post the picture last: once posted, it can be coded and its parent PCS reused for the next input
+            svt_post_full_object(out_results_wrapper);
         }
 
         svt_block_on_mutex(enc_ctx->ref_pic_list_mutex);

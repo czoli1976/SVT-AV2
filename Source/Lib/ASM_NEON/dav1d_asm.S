@@ -35,10 +35,12 @@
  * Note that this doesn't cause a compiler error since the function
  * declaration uses the names expected at the call sites.
 */
+#ifndef PRIVATE_PREFIX
 #if !defined(__APPLE__) || defined(ARCH_X86_64)
 #define PRIVATE_PREFIX svt_dav1d_
 #else
 #define PRIVATE_PREFIX _svt_dav1d_
+#endif
 #endif
 
 #if ARCH_AARCH64

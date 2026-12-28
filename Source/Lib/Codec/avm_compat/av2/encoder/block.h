@@ -1106,6 +1106,24 @@ typedef struct macroblock {
     bool        svt_no_inter_ist; // SVT: no inter IST search (set per MD stage: on before MDS3)
     bool        svt_omvs_early_term_off;
     TxCache     tx_result_cache; // superblock-scoped transform result cache, see tx_cache.h
+
+    // SVT: search_tx_type() leaves the coefficients of the winning luma transform type in x->plane[0], so that the
+    // encode after the search does not transform and quantize the same block again
+    struct {
+        bool     keep; // set by the callers that reuse the winner
+        bool     valid;
+        TX_TYPE  tx_type;
+        int      rate;
+        uint16_t bob;
+        bool     trellis;
+        bool     parity_hiding; // parity_hiding_trellis_off() was applied
+        // 8-bit reconstruction of the tested types: recon[recon_idx] is the current one, the other the winner
+        int  recon_idx;
+        bool cur_recon_valid;
+        bool recon_valid;
+        DECLARE_ALIGNED(16, uint8_t, recon[2][MAX_TX_SQUARE]);
+        DECLARE_ALIGNED(32, tran_low_t, qcoeff[32 * 32]);
+    } svt_tx_winner;
     // SVT integration hook: search_cctx_type (tx_search.c) leaves the winning
     // cross-chroma transform type's quantized coefficients in x->plane[U/V].qcoeff
     int         svt_cctx_reuse_valid;

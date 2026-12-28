@@ -97,6 +97,8 @@ uint64_t av2_tx_cache_hash_c(const int16_t* residual, int stride, int tx_w, int 
                              int dc_sign_ctx);
 uint64_t av2_tx_cache_hash_sse4_2(const int16_t* residual, int stride, int tx_w, int tx_h, int qindex, int txb_skip_ctx,
                                   int dc_sign_ctx);
+uint64_t    av2_tx_cache_hash_arm_crc32(const int16_t* residual, int stride, int tx_w, int tx_h, int qindex,
+                                        int txb_skip_ctx, int dc_sign_ctx);
 RTCD_EXTERN uint64_t (*av2_tx_cache_hash)(const int16_t* residual, int stride, int tx_w, int tx_h, int qindex,
                                           int txb_skip_ctx, int dc_sign_ctx);
 
@@ -640,6 +642,11 @@ void avm_highbd_quantize_b_avx2(int use_tcq_deadzone_boost, const tran_low_t* co
                                 const int32_t* quant_shift_ptr, tran_low_t* qcoeff_ptr, tran_low_t* dqcoeff_ptr,
                                 const int32_t* dequant_ptr, uint16_t* eob_ptr, const int16_t* scan,
                                 const int16_t* iscan, const int log_scale);
+void avm_highbd_quantize_b_neon(int use_tcq_deadzone_boost, const tran_low_t* coeff_ptr, intptr_t n_coeffs,
+                                const int32_t* zbin_ptr, const int32_t* round_ptr, const int32_t* quant_ptr,
+                                const int32_t* quant_shift_ptr, tran_low_t* qcoeff_ptr, tran_low_t* dqcoeff_ptr,
+                                const int32_t* dequant_ptr, uint16_t* eob_ptr, const int16_t* scan,
+                                const int16_t* iscan, const int log_scale);
 RTCD_EXTERN void (*avm_highbd_quantize_b)(int use_tcq_deadzone_boost, const tran_low_t* coeff_ptr, intptr_t n_coeffs,
                                           const int32_t* zbin_ptr, const int32_t* round_ptr, const int32_t* quant_ptr,
                                           const int32_t* quant_shift_ptr, tran_low_t* qcoeff_ptr,
@@ -944,6 +951,7 @@ RTCD_EXTERN void (*inv_txfm)(const tran_low_t* input, uint16_t* dest, int stride
 
 void inv_txfm_lbd_c(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 void inv_txfm_lbd_avx2(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
+void inv_txfm_lbd_neon(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 RTCD_EXTERN void (*inv_txfm_lbd)(const tran_low_t* input, uint8_t* dest, int stride, const TxfmParam* txfm_param);
 
 void av2_convolve_symmetric_highbd_c(const uint16_t* dgd, int stride, const NonsepFilterConfig* filter_config,

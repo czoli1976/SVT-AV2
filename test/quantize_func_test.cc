@@ -674,4 +674,97 @@ INSTANTIATE_TEST_SUITE_P(AVX2, QuantizeHbdTest,
                          ::testing::ValuesIn(kQHbdParamArrayAvx2));
 #endif  // CONFIG_ENABLE_HIGH_BIT_DEPTH
 #endif  // ARCH_X86_64
+
+#if defined(ARCH_AARCH64) && CONFIG_ENABLE_HIGH_BIT_DEPTH
+template <int boost>
+static void quantize_fp_c(QUAN_PARAM_LIST, QUAN_HBD_PARAM) {
+    av2_highbd_quantize_fp_c(coeff_ptr,
+                             n_coeffs,
+                             zbin_ptr,
+                             round_ptr,
+                             quant_ptr,
+                             quant_shift_ptr,
+                             qcoeff_ptr,
+                             dqcoeff_ptr,
+                             dequant_ptr,
+                             eob_ptr,
+                             scan,
+                             iscan,
+                             log_scale,
+                             boost);
+}
+template <int boost>
+static void quantize_fp_neon(QUAN_PARAM_LIST, QUAN_HBD_PARAM) {
+    av2_highbd_quantize_fp_neon(coeff_ptr,
+                                n_coeffs,
+                                zbin_ptr,
+                                round_ptr,
+                                quant_ptr,
+                                quant_shift_ptr,
+                                qcoeff_ptr,
+                                dqcoeff_ptr,
+                                dequant_ptr,
+                                eob_ptr,
+                                scan,
+                                iscan,
+                                log_scale,
+                                boost);
+}
+template <int boost>
+static void quantize_b_c(QUAN_PARAM_LIST, QUAN_HBD_PARAM) {
+    avm_highbd_quantize_b_c(boost,
+                            coeff_ptr,
+                            n_coeffs,
+                            zbin_ptr,
+                            round_ptr,
+                            quant_ptr,
+                            quant_shift_ptr,
+                            qcoeff_ptr,
+                            dqcoeff_ptr,
+                            dequant_ptr,
+                            eob_ptr,
+                            scan,
+                            iscan,
+                            log_scale);
+}
+template <int boost>
+static void quantize_b_neon(QUAN_PARAM_LIST, QUAN_HBD_PARAM) {
+    avm_highbd_quantize_b_neon(boost,
+                               coeff_ptr,
+                               n_coeffs,
+                               zbin_ptr,
+                               round_ptr,
+                               quant_ptr,
+                               quant_shift_ptr,
+                               qcoeff_ptr,
+                               dqcoeff_ptr,
+                               dequant_ptr,
+                               eob_ptr,
+                               scan,
+                               iscan,
+                               log_scale);
+}
+
+#define NEON_QUANT_PARAMS(func, boost, type)                  \
+    ::testing::Combine(                                       \
+        ::testing::Values(&func##_c<boost>),                  \
+        ::testing::Values(&func##_neon<boost>),               \
+        ::testing::Values(static_cast<TxSize>(SV1_TX_4X4),    \
+                          static_cast<TxSize>(SV1_TX_16X16),  \
+                          static_cast<TxSize>(SV1_TX_4X16),   \
+                          static_cast<TxSize>(SV1_TX_16X4),   \
+                          static_cast<TxSize>(SV1_TX_32X8),   \
+                          static_cast<TxSize>(SV1_TX_8X32),   \
+                          static_cast<TxSize>(SV1_TX_32X32),  \
+                          static_cast<TxSize>(SV1_TX_64X64)), \
+        ::testing::Values(type),                              \
+        ::testing::Values(SVT_EIGHT_BIT, SVT_TEN_BIT, SVT_TWELVE_BIT))
+
+INSTANTIATE_TEST_SUITE_P(NEON_Fp, QuantizeHbdTest,
+                         NEON_QUANT_PARAMS(quantize_fp, 0, TYPE_FP));
+INSTANTIATE_TEST_SUITE_P(NEON_FpBoost, QuantizeHbdTest,
+                         NEON_QUANT_PARAMS(quantize_fp, 1, TYPE_FP));
+INSTANTIATE_TEST_SUITE_P(NEON_B, QuantizeHbdTest,
+                         NEON_QUANT_PARAMS(quantize_b, 0, TYPE_B));
+#endif  // ARCH_AARCH64 && CONFIG_ENABLE_HIGH_BIT_DEPTH
 }  // namespace
