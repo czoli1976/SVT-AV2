@@ -776,7 +776,7 @@ SvtErrorType svt_aom_mode_decision_configuration_kernel_iter(void* context) {
         pcs->max_me_clpx               = 0;
         pcs->avg_me_clpx               = 0;
 
-        enc_setup_mi(&pcs->ppcs->av2_cm->mi_params, scs->allintra || scs->static_config.rtc || pcs->enc_mode <= ENC_M1);
+        enc_setup_mi(&pcs->ppcs->av2_cm->mi_params, scs->allintra || pcs->enc_mode <= ENC_M1);
         av2_setup_skip_mode_allowed(pcs->ppcs->av2_cm);
         //CHKN note: avm also shut skip mode for one sided references
         //CHKN TODO: if MD would not choose skip mode, then we can disable it
