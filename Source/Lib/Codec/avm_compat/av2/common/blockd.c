@@ -41,23 +41,14 @@ void av2_mark_block_as_coded(MACROBLOCKD* xd, BLOCK_SIZE bsize, BLOCK_SIZE sb_si
     const int mi_row_offset = mi_row & (sb_mi_size - 1);
     const int mi_col_offset = mi_col & (sb_mi_size - 1);
 
+    assert(xd->tree_type == SHARED_PART || xd->tree_type == LUMA_PART || xd->tree_type == CHROMA_PART);
     for (int r = 0; r < mi_size_high[bsize]; ++r) {
-        for (int c = 0; c < mi_size_wide[bsize]; ++c) {
-            const int pos = (mi_row_offset + r) * xd->is_mi_coded_stride + mi_col_offset + c;
-            switch (xd->tree_type) {
-            case SHARED_PART:
-                xd->is_mi_coded[0][pos] = 1;
-                xd->is_mi_coded[1][pos] = 1;
-                break;
-            case LUMA_PART:
-                xd->is_mi_coded[0][pos] = 1;
-                break;
-            case CHROMA_PART:
-                xd->is_mi_coded[1][pos] = 1;
-                break;
-            default:
-                assert(0 && "Invalid tree type");
-            }
+        const int pos = (mi_row_offset + r) * xd->is_mi_coded_stride + mi_col_offset;
+        if (xd->tree_type != CHROMA_PART) {
+            memset(&xd->is_mi_coded[0][pos], 1, mi_size_wide[bsize]);
+        }
+        if (xd->tree_type != LUMA_PART) {
+            memset(&xd->is_mi_coded[1][pos], 1, mi_size_wide[bsize]);
         }
     }
 }

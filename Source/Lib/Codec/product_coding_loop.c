@@ -3817,11 +3817,6 @@ void svt_aom_get_av2_partition_subblock_info(int index, BLOCK_SIZE bsize, PARTIT
     }
 }
 
-// Returns the number of sub-blocks in the passed AV2 partition type
-int svt_aom_num_av2_partition_subblocks(PARTITION_TYPE partition) {
-    return partition == PARTITION_NONE ? 1 : partition <= PARTITION_VERT ? 2 : 4;
-}
-
 /*
  * Multi-Pass PD:
  *
@@ -4093,14 +4088,28 @@ static bool get_pd0_block_info(const AV2_COMMON* const cm, const ModeDecisionCon
     const int mi_col_end = MIN(mi_col + mi_size_wide[bsize], cm->mi_params.mi_cols);
 
     // Initialize from the first valid PD0 record, then combine from there.
-    bool found = false;
+    bool    found    = false;
+    Pd0Info last_pd0 = {.bsize = BLOCK_INVALID};
 
-    for (int row = mi_row; row < mi_row_end; row++) {
-        for (int col = mi_col; col < mi_col_end; col++) {
+    // The combination below does not depend on the order of the records or on their number: step over the other 4x4
+    // units of square blocks, that are aligned to their size
+    int row_step;
+    int col_step;
+    for (int row = mi_row; row < mi_row_end; row += row_step) {
+        row_step = mi_row_end - row;
+        for (int col = mi_col; col < mi_col_end; col += col_step) {
             const Pd0Info pd0_info = ctx->pd0_info[pd0_decision_index(ctx, row, col)];
-            if (pd0_info.bsize == BLOCK_INVALID) {
+            const int     pd0_size = pd0_info.bsize == BLOCK_INVALID ? 1 : mi_size_wide[pd0_info.bsize];
+            const bool    square   = pd0_info.bsize != BLOCK_INVALID && pd0_size == mi_size_high[pd0_info.bsize];
+            col_step               = square ? pd0_size - (col & (pd0_size - 1)) : 1;
+            row_step               = MIN(row_step, square ? pd0_size - (row & (pd0_size - 1)) : 1);
+            // The 4x4 units of one block hold the same record: count it once
+            if (pd0_info.bsize == BLOCK_INVALID ||
+                (pd0_info.bsize == last_pd0.bsize && pd0_info.refine_up == last_pd0.refine_up &&
+                 pd0_info.refine_down == last_pd0.refine_down)) {
                 continue;
             }
+            last_pd0 = pd0_info;
 
             const uint16_t pd0_width  = block_size_wide[pd0_info.bsize];
             const uint16_t pd0_height = block_size_high[pd0_info.bsize];
@@ -4948,6 +4957,8 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     bool           first_shape_tested = false;
     // snapshot of the banks of the node entry (no copy until they change), released after its last use below
     BankSave*      bank_before_shapes    = svt_aom_bank_snapshot(ctx);
+    // the split shape whose sub-blocks were the last to commit their state, PARTITION_INVALID if it was cut short
+    PARTITION_TYPE committed_partition = PARTITION_INVALID;
     const uint64_t bank_id_before_shapes = ctx->bank_id;
     // Private neighbour-array scratch slot for THIS recursion frame. Must be depth-indexed (not a
     // single shared slot) since children recursed into below (svt_aom_pick_partition) may
@@ -4961,7 +4972,12 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     // subdivides - commits its own children's data into this same live array before returning, so
     // saving any later than this would capture an already-dirtied snapshot instead of the true
     // clean state needed to reset before trying the next shape.
-    svt_aom_copy_neighbour_arrays(pcs, ctx, MD_NEIGHBOR_ARRAY_INDEX, scratch_na_idx, pc_tree);
+    // A node with one possible shape never restores it.
+    const bool single_shape = (allowed_part_count == 1 || (use_pd0_info && pd0_allowed_part_count == 1)) &&
+        !cm->seq_params.enable_extended_sdp;
+    if (!single_shape) {
+        svt_aom_copy_neighbour_arrays(pcs, ctx, MD_NEIGHBOR_ARRAY_INDEX, scratch_na_idx, pc_tree);
+    }
     bool prune_ext_part[ALL_PARTITION_TYPES] = {false};
     bool part_searched[ALL_PARTITION_TYPES]  = {false};
     // cost of each searched shape, and whether its search ran to the end
@@ -4996,18 +5012,24 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             svt_av2_prune_none_after_rect(pc_tree, best_partition)) {
             continue;
         }
-        update_ext_part_prunes(ctx,
-                               cm,
-                               pc_tree,
-                               partition,
-                               mi_row,
-                               mi_col,
-                               partition_allowed,
-                               best_partition,
-                               part_searched,
-                               part_complete,
-                               part_cost,
-                               prune_ext_part);
+        // Square-only searches no extended shape that these prunes apply to
+        if (!ctx->part_ctrls.use_sq_only) {
+            update_ext_part_prunes(ctx,
+                                   cm,
+                                   pc_tree,
+                                   partition,
+                                   mi_row,
+                                   mi_col,
+                                   partition_allowed,
+                                   best_partition,
+                                   part_searched,
+                                   part_complete,
+                                   part_cost,
+                                   prune_ext_part);
+        }
+        if (!partition_allowed[partition] || (use_pd0_info && !pd0_partition_allowed[partition])) {
+            continue;
+        }
         // Check if partition is allowed to be tested. Could be disallowed normatively, by PD_PASS_0's
         // decision, or by speed features
         if (!is_valid_av2_split_partition(pcs,
@@ -5086,6 +5108,7 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             }
             // searched only once a sub-block gets past the split cost checks above
             part_searched[partition] = true;
+            committed_partition      = PARTITION_INVALID;
 
             if (first_shape_tested && i == 0) {
                 //each shape should start with the same ref_mv_bank and warp_param_bank (the same as the square).
@@ -5161,6 +5184,7 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             } else {
                 // Allocate the child pc_tree node on the fly, the first time it's tested.
                 if (!pc_tree->split[partition][i]) {
+                    pc_tree->split_shapes |= 1 << partition;
                     pc_tree->split[partition][i] = svt_aom_alloc_pc_tree_node(ctx,
                                                                               cm,
                                                                               pc_tree,
@@ -5208,6 +5232,9 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
         first_shape_tested       = true;
         part_cost[partition]     = partition_cost;
         part_complete[partition] = valid_partition;
+        if (valid_partition && partition != PARTITION_NONE) {
+            committed_partition = partition;
+        }
 
         const PARTITION_TYPE prev_best_partition = best_partition;
         if (valid_partition) {
@@ -5263,9 +5290,12 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     // testing later shapes (e.g. VERT, tested after HORZ) recurses into their own subblocks, which
     // commit their own data into the same shared neighbour arrays/mi_grid as soon as they resolve
     // to PARTITION_NONE - potentially overwriting data already committed by an earlier, ultimately
-    // winning shape's subblocks. Only skip this if no partition was found valid at all.
+    // winning shape's subblocks. Skip this if no partition was found valid at all, or if the sub-blocks of the chosen
+    // shape were the last to commit: the state is already theirs.
     if (pc_tree->partition != PARTITION_INVALID) {
-        md_update_all_neighbour_arrays_recursive(pcs, ctx, pc_tree);
+        if (pc_tree->partition != committed_partition || cm->seq_params.enable_extended_sdp) {
+            md_update_all_neighbour_arrays_recursive(pcs, ctx, pc_tree);
+        }
         // remember this block's partition for its next visit in this pass
         if (reuse_prev) {
             uint8_t* const entry = prev_partition_entry(ctx, pc_tree);
@@ -5280,7 +5310,7 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             *entry = (uint8_t)pc_tree->partition;
         }
         // Drop what the chosen shape does not use: untested shapes left from PD_PASS_0, and the NONE data.
-        for (PARTITION_TYPE partition = PARTITION_HORZ; partition < ALL_PARTITION_TYPES; partition++) {
+        for (PARTITION_TYPE partition = PARTITION_HORZ; pc_tree->split_shapes >> partition; partition++) {
             if (partition != pc_tree->partition) {
                 svt_aom_free_pc_tree_shape(pc_tree, partition);
             }
