@@ -58,6 +58,8 @@ def main():
     with open(known_file) as f:
         known = [line.strip() for line in f if line.strip() and not line.startswith("#")]
     shard, shards = map(int, os.environ.get("SHARD", "1/1").split("/"))
+    if not 1 <= shard <= shards:
+        sys.exit(f"SHARD={shard}/{shards}: no such part")
     tests = list_tests(binary)[shard - 1 :: shards]
     # Neighbours are often parameters of one slow test: spread them
     count = (len(tests) + GROUP - 1) // GROUP

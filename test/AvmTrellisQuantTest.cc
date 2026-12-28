@@ -371,6 +371,12 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
             return;
         memset(tst_qcoeff_, 0, sizeof(tst_qcoeff_));
         memset(tst_dqcoeff_, 0, sizeof(tst_dqcoeff_));
+        // Only the nodes of the first position are an input: decisions left from
+        // the loop above would hide a search that skips work.
+        memset(tst_trellis_, 0x5a, sizeof(tst_trellis_));
+        memcpy(&tst_trellis_[(eob - 1) * TCQ_MAX_STATES],
+               &ref_trellis_[(eob - 1) * TCQ_MAX_STATES],
+               TCQ_MAX_STATES * sizeof(tcq_node_t));
         // Both are outputs: a missing write must not pass.
         tst_rate = -1;
         tst_cost = -1;
