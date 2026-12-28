@@ -775,13 +775,29 @@ void set_md_stage_counts(PictureControlSet* pcs, ModeDecisionContext* ctx) {
     // no NIC setting should be done beyond this point
     // Set md_stage count
     uint8_t pic_type = pcs->slice_type == I_SLICE ? 0 : !pcs->ppcs->is_highest_layer ? 1 : 2;
-    svt_aom_set_nics(pcs->scs,
-                     &ctx->nic_ctrls.scaling_ctrls,
-                     ctx->md_stage_1_count,
-                     ctx->md_stage_2_count,
-                     ctx->md_stage_3_count,
-                     pic_type,
-                     pcs->ppcs->scs->static_config.qp);
+    // The counts only depend on the inputs below: keep the last ones, most blocks ask for the same
+    const NicScalingCtrls* const scaling = &ctx->nic_ctrls.scaling_ctrls;
+    const uint32_t               key[7]  = {(uint32_t)pic_type + 1,
+                                            pcs->ppcs->scs->static_config.qp,
+                                            pcs->scs->static_config.min_qp_allowed,
+                                            pcs->scs->static_config.max_qp_allowed,
+                                            scaling->stage1_scaling_num,
+                                            scaling->stage2_scaling_num,
+                                            scaling->stage3_scaling_num};
+    NicCountCache* const         cache   = &ctx->nic_count_cache[ctx->pd_pass == PD_PASS_1];
+    if (memcmp(cache->key, key, sizeof(key))) {
+        svt_aom_set_nics(pcs->scs,
+                         &ctx->nic_ctrls.scaling_ctrls,
+                         cache->mds1_count,
+                         cache->mds2_count,
+                         cache->mds3_count,
+                         pic_type,
+                         pcs->ppcs->scs->static_config.qp);
+        memcpy(cache->key, key, sizeof(key));
+    }
+    memcpy(ctx->md_stage_1_count, cache->mds1_count, sizeof(cache->mds1_count));
+    memcpy(ctx->md_stage_2_count, cache->mds2_count, sizeof(cache->mds2_count));
+    memcpy(ctx->md_stage_3_count, cache->mds3_count, sizeof(cache->mds3_count));
 
     // Step 2: derive bypass_stage1 flags
     ctx->bypass_md_stage_1 = (ctx->nic_ctrls.md_staging_mode == MD_STAGING_MODE_1 ||
@@ -958,10 +974,10 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
     const bool track_intra_costs = ctx->target_class == CAND_CLASS_0 && (use_angular_itr || ctx->mrls_ctrls.enabled);
     if (track_intra_costs) {
         ctx->mds0_best_reg_intra_cost = MAX_CU_COST;
-        for (unsigned i = 0; i < INTRA_MODES; i++) {
-            for (unsigned j = 0; j < 2 * MAX_ANGLE_DELTA + 1; j++) {
-                ctx->mds0_reg_intra_cost[i][j] = MAX_CU_COST;
-            }
+        // One fill of the whole table: the compiler makes a library call per row out of two nested loops
+        uint64_t* const costs = &ctx->mds0_reg_intra_cost[0][0];
+        for (unsigned i = 0; i < sizeof(ctx->mds0_reg_intra_cost) / sizeof(*costs); i++) {
+            costs[i] = MAX_CU_COST;
         }
     }
 

@@ -6678,12 +6678,11 @@ static INLINE double derive_ssim_threshold_factor_for_full_md(SequenceControlSet
 
 // True when at least one transform block of the plane has coefficients
 static INLINE bool plane_has_eob(const uint16_t* eobs) {
+    uint16_t any = 0;
     for (int i = 0; i < MAX_TXBS_PER_BLOCK; i++) {
-        if (eobs[i]) {
-            return true;
-        }
+        any |= eobs[i];
     }
-    return false;
+    return any != 0;
 }
 
 /***************************************
@@ -6769,7 +6768,8 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
 
     // Set INTER mode signals
     // INTER signals set first b/c INTER shuts Palette, so INTRA must overwrite if Palette + intrabc is used
-    if (is_inter_block(&blk_ptr->mbmi, ctx->av2x->e_mbd.tree_type)) {
+    // The lists of the block are read by the second pass, the encode pass and the entropy coder: PD_PASS_0 has no reader
+    if (ctx->pd_pass != PD_PASS_0 && is_inter_block(&blk_ptr->mbmi, ctx->av2x->e_mbd.tree_type)) {
         assert(IMPLIES(
             is_inter_compound_mode(blk_ptr->mbmi.mode) && blk_ptr->mbmi.interinter_comp.type == COMPOUND_AVERAGE,
             blk_ptr->mbmi.comp_group_idx == 0));
@@ -6804,8 +6804,11 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
                 mbmi_ext_frame->ref_mv_stack[0][0].this_mv = mbmi->ref_bv;
             }
 
-            // The warp reference lists exist for the single inter references only (not for compound, intra or TIP)
-            if (ref_frame_type >= 0 && ref_frame_type < INTER_REFS_PER_FRAME) {
+            // The warp reference lists exist for the single inter references only (not for compound, intra or TIP), and
+            // are read by warp blocks only
+            if (!ctx->wm_ctrls.enabled) {
+                // no reader
+            } else if (ref_frame_type >= 0 && ref_frame_type < INTER_REFS_PER_FRAME) {
                 memcpy(mbmi_ext_frame->warp_param_stack,
                        xd->warp_param_stack[ref_frame_type],
                        sizeof(mbmi_ext_frame->warp_param_stack));
