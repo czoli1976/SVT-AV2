@@ -128,8 +128,12 @@ uint32_t     svt_aom_product_full_mode_decision(PictureControlSet* pcs, struct M
                                                 ModeDecisionCandidateBuffer** buffer_ptr_array,
                                                 uint32_t candidate_total_count, uint32_t* best_candidate_index_array);
 
-// Fill an angular intra candidate injected with the fields of its mode only (ModeDecisionContext.defer_angular_cands)
-void fill_angular_cand(const struct ModeDecisionContext* ctx, ModeDecisionCandidate* cand);
+// Make the angular intra candidate of an entry of the mode list of the block (ModeDecisionContext.defer_angular_cands)
+void fill_angular_cand(const struct ModeDecisionContext* ctx, ModeDecisionCandidate* cand, uint8_t y_mode_idx);
+// Positions of a set of joint modes in the y mode list of the block
+uint64_t svt_av2_y_mode_positions(const struct ModeDecisionContext* ctx, uint64_t joint_modes);
+// Angle deltas +-1, +-2 and +-3 (bits 0 to 2) of a directional mode that the intra candidates include
+uint8_t svt_av2_injected_angle_deltas(const struct ModeDecisionContext* ctx, uint8_t mode);
 void svt_av2_inject_mrl_candidates(PictureControlSet* pcs, struct ModeDecisionContext* ctx, uint32_t base_idx,
                                    uint32_t* cand_total_cnt);
 void generate_md_stage_0_cand(PictureControlSet* pcs, struct ModeDecisionContext* ctx,

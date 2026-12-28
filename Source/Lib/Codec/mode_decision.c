@@ -6122,6 +6122,18 @@ void svt_av2_inject_mrl_candidates(PictureControlSet* pcs, ModeDecisionContext* 
     *cand_total_cnt = cand_cnt;
 }
 
+// Inline copy of av2_set_y_mode_and_delta_angle()
+static INLINE void set_y_mode_and_delta_angle(int mode_idx, MB_MODE_INFO* mbmi) {
+    int mode = mode_idx, delta = 0;
+    if (mode_idx >= NON_DIRECTIONAL_MODES_COUNT) {
+        const int dir = mode_idx - NON_DIRECTIONAL_MODES_COUNT;
+        mode          = dir / TOTAL_ANGLE_DELTA_COUNT + NON_DIRECTIONAL_MODES_COUNT;
+        delta         = dir % TOTAL_ANGLE_DELTA_COUNT - MAX_ANGLE_DELTA;
+    }
+    mbmi->mode                      = reordered_y_mode[mode];
+    mbmi->angle_delta[PLANE_TYPE_Y] = delta;
+}
+
 // Return true if the directional mode / angle delta is not searched at angular_pred_level
 static INLINE bool skip_directional_mode(uint8_t angular_pred_level, PREDICTION_MODE mode, int angle_delta) {
     switch (angular_pred_level) {
@@ -6168,14 +6180,52 @@ static void set_intra_cand_mode(ModeDecisionCandidate* cand, const MB_MODE_INFO*
     mbmi->angle_delta[PLANE_TYPE_UV] = has_uv ? mode_mbmi->angle_delta[PLANE_TYPE_Y] : 0;
 }
 
-void fill_angular_cand(const ModeDecisionContext* ctx, ModeDecisionCandidate* cand) {
+void fill_angular_cand(const ModeDecisionContext* ctx, ModeDecisionCandidate* cand, uint8_t y_mode_idx) {
     MB_MODE_INFO mode_mbmi;
-    mode_mbmi.y_mode_idx                = cand->mbmi.y_mode_idx;
-    mode_mbmi.joint_y_mode_delta_angle  = cand->mbmi.joint_y_mode_delta_angle;
-    mode_mbmi.mode                      = cand->mbmi.mode;
-    mode_mbmi.angle_delta[PLANE_TYPE_Y] = cand->mbmi.angle_delta[PLANE_TYPE_Y];
-    *cand                               = ctx->intra_cand_base;
+    mode_mbmi.y_mode_idx               = y_mode_idx;
+    mode_mbmi.joint_y_mode_delta_angle = ctx->y_intra_mode_list[y_mode_idx];
+    set_y_mode_and_delta_angle(mode_mbmi.joint_y_mode_delta_angle, &mode_mbmi);
+    *cand = ctx->intra_cand_base;
     set_intra_cand_mode(cand, &mode_mbmi, ctx->has_uv);
+}
+
+// Make the re-ordered y mode list of the block, unless the list of the previous block is the same one
+static void set_y_intra_mode_list(ModeDecisionContext* ctx, MB_MODE_INFO* mbmi, MACROBLOCKD* xd) {
+    const int left  = av2_get_joint_mode(xd->bottom_left_mbmi);
+    const int above = av2_get_joint_mode(xd->above_right_mbmi);
+    // The list depends on the directional modes of the neighbours and on the size class of the block
+    const BLOCK_SIZE bsize = mbmi->sb_type[PLANE_TYPE_Y];
+    const uint32_t   size  = bsize < BLOCK_8X8 ? 1 : block_size_wide[bsize] * block_size_high[bsize] > 64 ? 3 : 2;
+    const uint32_t   key   = size | (left >= NON_DIRECTIONAL_MODES_COUNT ? left : 0) << 8 |
+        (above >= NON_DIRECTIONAL_MODES_COUNT ? above : 0) << 16;
+    if (key == ctx->y_intra_mode_list_key) {
+        return;
+    }
+    ctx->y_intra_mode_list_key = key;
+    get_y_intra_mode_set(mbmi, xd, ctx->y_intra_mode_list);
+    for (int i = 0; i < LUMA_MODE_COUNT; i++) {
+        ctx->y_intra_mode_pos[ctx->y_intra_mode_list[i]] = i;
+    }
+}
+
+uint64_t svt_av2_y_mode_positions(const ModeDecisionContext* ctx, uint64_t joint_modes) {
+    uint64_t positions = 0;
+    for (; joint_modes; joint_modes &= joint_modes - 1) {
+        positions |= 1ull << ctx->y_intra_mode_pos[svt_ctzll(joint_modes)];
+    }
+    return positions;
+}
+
+uint8_t svt_av2_injected_angle_deltas(const ModeDecisionContext* ctx, uint8_t mode) {
+    uint8_t deltas = 0;
+    if (mode <= ctx->intra_ctrls.intra_mode_end) {
+        for (int delta = 1; delta <= MAX_ANGLE_DELTA; delta++) {
+            if (!skip_directional_mode(ctx->intra_ctrls.angular_pred_level, mode, delta)) {
+                deltas |= 1 << (delta - 1);
+            }
+        }
+    }
+    return deltas;
 }
 
 static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t* candidate_total_cnt) {
@@ -6196,8 +6246,8 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
     MB_MODE_INFO mbmi = cand_array[0].mbmi;
     MACROBLOCKD* xd   = &ctx->av2x->e_mbd;
     // Re-ordered y mode list of the block
-    uint8_t y_intra_mode_list[LUMA_MODE_COUNT];
-    get_y_intra_mode_set(&mbmi, xd, y_intra_mode_list);
+    const uint8_t* const y_intra_mode_list = ctx->y_intra_mode_list;
+    set_y_intra_mode_list(ctx, &mbmi, xd);
     const BLOCK_SIZE bsize = ctx->blk_geom->bsize;
 
     cand->mbmi.tx_partition_type[0] = TX_PARTITION_NONE;
@@ -6216,12 +6266,21 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
         ctx->intra_cand_base            = *cand;
         ctx->intra_cand_base.cand_class = CAND_CLASS_0;
         memset(ctx->intra_cand_base.cctx_type, CCTX_NONE, sizeof(ctx->intra_cand_base.cctx_type));
+        for (int i = NON_DIRECTIONAL_MODES_COUNT; i < INTRA_MODES; i++) {
+            const uint8_t deltas = svt_av2_injected_angle_deltas(ctx, reordered_y_mode[i]);
+            ctx->deferred_cand_cnt += 2 * ((deltas & 1) + (deltas >> 1 & 1) + (deltas >> 2));
+        }
     }
-    for (int mode_idx = INTRA_MODE_START; mode_idx < LUMA_MODE_COUNT; ++mode_idx) {
+    // Joint modes without an angle delta: the non-directional modes, then the middle one of each group of 7 angles
+    const uint64_t no_delta = 0x1f | 0x0002040810204081ull << (NON_DIRECTIONAL_MODES_COUNT + MAX_ANGLE_DELTA);
+    uint64_t       positions = ctx->defer_angular_cands ? svt_av2_y_mode_positions(ctx, no_delta)
+                                                        : (1ull << LUMA_MODE_COUNT) - 1;
+    for (; positions; positions &= positions - 1) {
+        const int mode_idx            = svt_ctzll(positions);
         mbmi.y_mode_idx               = mode_idx;
         mbmi.joint_y_mode_delta_angle = y_intra_mode_list[mode_idx];
         // the below function changes the mbmi->mode based on the mode_idx
-        av2_set_y_mode_and_delta_angle(mbmi.joint_y_mode_delta_angle, &mbmi);
+        set_y_mode_and_delta_angle(mbmi.joint_y_mode_delta_angle, &mbmi);
 
         // TODO: intra_mode_end should be AV2 type. It should probably be changed to be max_y_mode_idx instead
         // b/c modes can be re-ordered, so a fixed max may not be optimal.
@@ -6234,12 +6293,7 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
         }
 
         ModeDecisionCandidate* const mode_cand = &cand_array[cand_total_cnt];
-        if (ctx->defer_angular_cands && mbmi.angle_delta[PLANE_TYPE_Y] != 0) {
-            // Read to set the class of the candidate
-            mode_cand->mbmi.use_intrabc[xd->tree_type == CHROMA_PART] = 0;
-            mode_cand->mbmi.palette_mode_info.palette_size[0]         = 0;
-            mode_cand->mbmi.mrl_index                                 = 0;
-        } else if (cand_total_cnt) {
+        if (cand_total_cnt) {
             *mode_cand = cand_array[0];
         }
         set_intra_cand_mode(mode_cand, &mbmi, ctx->has_uv);
@@ -6465,6 +6519,7 @@ void generate_md_stage_0_cand(PictureControlSet* pcs, ModeDecisionContext* ctx, 
     uint32_t                cand_total_cnt = 0;
     // Reset duplicates variables
     ctx->injected_mv_count  = 0;
+    ctx->deferred_cand_cnt  = 0;
     ctx->inject_new_me      = 1;
     ctx->inject_new_pme     = 1;
     ctx->ii_blk_ready       = false;
@@ -6579,6 +6634,7 @@ void generate_md_stage_0_cand(PictureControlSet* pcs, ModeDecisionContext* ctx, 
     *candidate_total_count_ptr = cand_total_cnt;
 
     memset(ctx->md_stage_0_count, 0, CAND_CLASS_TOTAL * sizeof(uint32_t));
+    ctx->md_stage_0_count[CAND_CLASS_0] = ctx->deferred_cand_cnt;
 
     for (uint32_t cand_i = 0; cand_i < cand_total_cnt; cand_i++) {
         ModeDecisionCandidate* cand = &ctx->fast_cand_array[cand_i];
@@ -6610,6 +6666,8 @@ void generate_md_stage_0_cand(PictureControlSet* pcs, ModeDecisionContext* ctx, 
                 ctx->md_stage_0_count[CAND_CLASS_1]++;
             }
         }
+        ctx->fast_cand_class[cand_i] = cand->cand_class |
+            (cand->cand_class == CAND_CLASS_0 && cand->mbmi.angle_delta[PLANE_TYPE_Y] != 0 ? FAST_CAND_ANGULAR : 0);
     }
     assert(cand_total_cnt > 0);
 }
