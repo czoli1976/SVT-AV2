@@ -1818,6 +1818,12 @@ void svt_av2_rc_postencode_update_rtc(PictureParentControlSet* ppcs) {
     rc->avg_frame_qindex[frame_type]       = ROUND_POWER_OF_TWO(3 * rc->avg_frame_qindex[frame_type] + qindex, 2);
     rc->last_q[frame_type]                 = (int32_t)svt_av2_convert_qindex_to_q(qindex, scs->encoder_bit_depth);
     rc->prev_avg_frame_bandwidth           = rc->avg_frame_bandwidth;
+    // Read by the cyclic refresh, which stays off after high motion. An intra frame says nothing about the motion.
+    if (frame_class != 0) {
+        rc->avg_frame_low_motion = rc->avg_frame_low_motion == 0
+            ? (int)ppcs->child_pcs->avg_cnt_zeromv
+            : (int)((3 * rc->avg_frame_low_motion + ppcs->child_pcs->avg_cnt_zeromv) / 4);
+    }
     rc->total_actual_bits += ppcs->projected_frame_size;
     rc->total_target_bits += ppcs->frm_hdr.showable_frame ? rc->avg_frame_bandwidth : 0;
     if (frame_class == 0) {
