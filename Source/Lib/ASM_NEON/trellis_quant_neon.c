@@ -980,7 +980,9 @@ void av2_trellis_loop_diagonal_st8_neon(const struct tcq_param_t* p, int scan_hi
 // a path with 32-bit costs relative to a common base. The others take the general decision above.
 
 // Limits that keep the relative costs within 32 bits for SEARCH_REBASE coefficients, after costs of 0 to SEARCH_COST_CAP.
-// A rate of a level is below 1 << 14, so that a coefficient adds less than 1 << 26 to a cost
+// A rate of a small level is below 1 << 14, so that a rate and a distortion each add less than 1 << 26 to a cost. A state
+// that reaches the cap has lost: any two paths meet within 3 coefficients, and these make a difference below the cap. It
+// needs candidates next to the coefficient, thus an index below its limit in get_qidx(), see init_small_coeffs()
 #define SEARCH_MAX_RDMULT (1 << 21)
 #define SEARCH_MAX_DIST (1 << 26)
 #define SEARCH_REBASE 8
@@ -1142,8 +1144,22 @@ static AVM_FORCE_INLINE bool init_small_coeffs(SmallCoeffs* s, const tcq_param_t
     if (p->iqmatrix || p->rdmult >= SEARCH_MAX_RDMULT || ((int64_t)dq[4] * dq[4] << dist_shift) >= SEARCH_MAX_DIST) {
         return false;
     }
+    // Index at its limit: the candidates are far below the coefficient, and their costs too far apart. A coefficient is
+    // below 1 << 19 (12 bits), so that this needs a small quantizer
+    const int shift     = 16 - log_scale + QUANT_FP_BITS;
+    const int max_quant = AVMMAX(p->quant[0], p->quant[1]);
+    if (((int64_t)max_quant << 19) >> shift >= INT16_MAX) {
+        const int n    = p->txb_height << p->bwl;
+        int32x4_t max0 = vdupq_n_s32(0), max1 = vdupq_n_s32(0);
+        for (int i = 0; i < n; i += 8) {
+            max0 = vmaxq_s32(max0, vabsq_s32(vld1q_s32(&p->tcoeff[i])));
+            max1 = vmaxq_s32(max1, vabsq_s32(vld1q_s32(&p->tcoeff[i + 4])));
+        }
+        if ((int64_t)vmaxvq_s32(vmaxq_s32(max0, max1)) * max_quant >> shift >= INT16_MAX) {
+            return false;
+        }
+    }
     // Quantized index 1 in get_qidx()
-    const int     shift = 16 - log_scale + QUANT_FP_BITS;
     const int64_t end   = ((int64_t)2 << shift) + (((int64_t)2 << shift) >> 1);
     const int32_t v[4]  = {dq[2], dq[1], dq[4], dq[3]};
     s->dq               = vld1q_s32(v);
