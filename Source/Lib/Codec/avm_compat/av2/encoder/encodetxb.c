@@ -3779,7 +3779,7 @@ static void update_tx_type_count(/*const AV2_COMP *cpi,*/ const AV2_COMMON *cm,
   //}
 
   if (xd->lossless[mbmi->segment_id]) {
-    if (is_inter && tx_size == TX_4X4) {
+    if (allow_update_cdf && is_inter && tx_size == TX_4X4) {
       update_cdf(xd->tile_ctx->lossless_inter_tx_type_cdf,
                  tx_type.primary_tx == IDTX, 2);
     }
