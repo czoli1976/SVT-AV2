@@ -4653,6 +4653,7 @@ static bool sub_block_splits_other_dir(const PC_TREE* pc_tree, PARTITION_TYPE pa
 
 // Blocks that cost fewer bits than this are not split in the fast RTC PD_PASS_0
 #define RTC_PD0_SPLIT_MIN_BITS 120
+#define RTC_M12_PD0_SPLIT_MIN_BITS 200
 
 /*
  * Returns true if partition at (mi_row, mi_col) for pc_tree (bsize/region_type/chroma_ref_info) is
@@ -4817,7 +4818,8 @@ static bool is_valid_av2_split_partition(PictureControlSet* pcs, ModeDecisionCon
 
     if (pc_tree->tested_blk && partition != PARTITION_NONE && use_fast_rtc_pd0(pcs, ctx)) {
         const uint32_t lambda = ctx->rdmult_sb[ctx->hbd_md ? SVT_10_BIT_MD : SVT_8_BIT_MD];
-        if (pc_tree->blk_data->cost < (uint64_t)RDCOST(lambda, RTC_PD0_SPLIT_MIN_BITS << AV2_PROB_COST_SHIFT, 0)) {
+        const int      min_bits = pcs->enc_mode >= ENC_M12 ? RTC_M12_PD0_SPLIT_MIN_BITS : RTC_PD0_SPLIT_MIN_BITS;
+        if (pc_tree->blk_data->cost < (uint64_t)RDCOST(lambda, min_bits << AV2_PROB_COST_SHIFT, 0)) {
             return false;
         }
     }
