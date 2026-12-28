@@ -1143,8 +1143,8 @@ void svt_av2_average_conv_c(uint8_t* dst, int dst_stride, const uint16_t* a, con
 
 // The compound convolution output of a reference block, from the cache if the block already has it. keep is an output
 // that must not be replaced
-static const uint16_t* get_comp_conv(CompConvCache* cache, const uint16_t* keep, const MB_MODE_INFO* mi, int ref, const uint8_t* src,
-                                     int src_stride, int subpel_x, int subpel_y, int w, int h,
+static const uint16_t* get_comp_conv(CompConvCache* cache, const uint16_t* keep, const MB_MODE_INFO* mi, int ref,
+                                     const uint8_t* src, int src_stride, int subpel_x, int subpel_y, int w, int h,
                                      const InterpFilterParams* filters[2]) {
     const uint32_t cnt = MIN(cache->cnt, COMP_CONV_CACHE_SIZE);
     for (uint32_t i = 0; i < cnt; i++) {
@@ -1161,7 +1161,9 @@ static const uint16_t* get_comp_conv(CompConvCache* cache, const uint16_t* keep,
     cache->key[i].ref    = mi->ref_frame[ref];
     cache->key[i].filter = mi->interp_fltr;
     ConvolveParams conv_params = get_conv_params_no_round(0, AVM_PLANE_Y, cache->buf[i], w, 1, 8);
-    av2_convolve_2d_facade_lbd(src, src_stride, NULL, 0, w, h, filters, subpel_x, subpel_y, &conv_params);
+    // The output goes to conv_params.dst: the 8-bit one is not written, but its address is computed
+    uint8_t* const unused = (uint8_t*)cache->buf[i];
+    av2_convolve_2d_facade_lbd(src, src_stride, unused, 0, w, h, filters, subpel_x, subpel_y, &conv_params);
     return cache->buf[i];
 }
 
