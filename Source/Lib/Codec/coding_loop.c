@@ -388,7 +388,7 @@ static void record_block_coeffs(PictureControlSet* pcs, EncDecContext* ctx, BlkS
     xd->mi_stride            = cm->mi_params.mi_stride;
     xd->cctx_type_map        = cm->mi_params.cctx_type_map + grid_idx;
     xd->cctx_type_map_stride = cm->mi_params.mi_stride;
-    xd->tile_ctx             = &pcs->ec_ctx_array[ctx->sb_index];
+    xd->tile_ctx             = svt_aom_get_sb_ec_ctx(pcs, ctx->sb_index);
     x->cb_coef_buff          = &pcs->coeff_buffer_base[ctx->sb_index];
     x->mbmi_ext_frame        = &blk_ptr->mbmi_ext_frame;
 
@@ -744,7 +744,7 @@ static void update_b(PictureControlSet* pcs, EncDecContext* ctx, BlkStruct* blk_
     }
     if (pcs->cdf_ctrl.update_se) {
         // Update the CDFs based on the current block
-        ctx->md_ctx->av2x->e_mbd.tile_ctx = &pcs->ec_ctx_array[sb_index];
+        ctx->md_ctx->av2x->e_mbd.tile_ctx = svt_aom_get_sb_ec_ctx(pcs, sb_index);
         svt_aom_update_stats(pcs, ctx, mi_row, mi_col);
     }
 
@@ -878,7 +878,7 @@ void svt_aom_encode_sb(SequenceControlSet* scs, PictureControlSet* pcs, EncDecCo
         ptree->partition   = r_part;
         ptree->region_type = INTRA_REGION;
         if (pcs->cdf_ctrl.update_se) {
-            xd->tile_ctx = &pcs->ec_ctx_array[ctx->sb_index];
+            xd->tile_ctx = svt_aom_get_sb_ec_ctx(pcs, ctx->sb_index);
             update_partition_stats(cm,
                                    xd,
                                    pc_tree->parent->region_type,
@@ -915,7 +915,7 @@ void svt_aom_encode_sb(SequenceControlSet* scs, PictureControlSet* pcs, EncDecCo
         AV2_COMMON* const                 cm        = pcs->ppcs->av2_cm;
         const CommonModeInfoParams* const mi_params = &cm->mi_params;
 
-        xd->tile_ctx = &pcs->ec_ctx_array[ctx->sb_index];
+        xd->tile_ctx = svt_aom_get_sb_ec_ctx(pcs, ctx->sb_index);
         update_partition_stats(cm,
                                xd,
                                (pc_tree->parent ? pc_tree->parent->region_type : INTRA_REGION),
@@ -940,7 +940,7 @@ void svt_aom_encode_sb(SequenceControlSet* scs, PictureControlSet* pcs, EncDecCo
                                   partition,
                                   mi_row,
                                   mi_col)) {
-        xd->tile_ctx = &pcs->ec_ctx_array[ctx->sb_index];
+        xd->tile_ctx = svt_aom_get_sb_ec_ctx(pcs, ctx->sb_index);
         update_cdf(xd->tile_ctx->region_type_cdf[get_intra_region_context(bsize)], pc_tree->region_type, REGION_TYPES);
     }
 

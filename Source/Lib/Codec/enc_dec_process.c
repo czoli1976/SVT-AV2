@@ -1568,7 +1568,7 @@ static void assign_ep_neighbor_arrays(PictureControlSet* pcs, EncDecContext* ed_
     const int            mi_row = md_ctx->sb_origin_y >> MI_SIZE_LOG2;
     const uint16_t       tile_i = ed_ctx->tile_index;
 
-    xd->tile_ctx = &pcs->ec_ctx_array[sb_index];
+    xd->tile_ctx = svt_aom_get_sb_ec_ctx(pcs, sb_index);
 
     xd->above_partition_context[/*plane*/ 0] = (PARTITION_CONTEXT*)pcs->ep_partition_context_na[tile_i]->top_array;
     xd->left_partition_context[/*plane*/ 0]  = (PARTITION_CONTEXT*)(pcs->ep_partition_context_na[tile_i]->left_array) +
@@ -1819,12 +1819,10 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             // sets the SB context from its neighbours
                             update_sb_cdf_and_rate_est(
                                 pcs, ed_ctx, sb_ptr, sb_index, sb_origin_x, sb_origin_y, pic_width_in_sb, sb_size_log2);
-                        } else {
-                            pcs->ec_ctx_array[sb_index] = pcs->md_frame_context;
                         }
                         ed_ctx->md_ctx->md_rate_est_ctx = ed_ctx->md_ctx->rate_est_table;
                         // The context of the SB, which the palette color map costs (av2_cost_color_map()) point into
-                        md_ctx->av2x->e_mbd.tile_ctx = &pcs->ec_ctx_array[sb_index];
+                        md_ctx->av2x->e_mbd.tile_ctx = svt_aom_get_sb_ec_ctx(pcs, sb_index);
 
                         // Configure the SB
                         svt_aom_mode_decision_configure_sb(ed_ctx->md_ctx, pcs, sb_ptr->qindex);
