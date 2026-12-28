@@ -6864,6 +6864,10 @@ void svt_aom_sig_deriv_enc_dec_rtc(PictureControlSet* pcs, ModeDecisionContext* 
     svt_aom_set_nic_controls(ctx, pd_pass == PD_PASS_0 ? 11 : pcs->nic_level);
 
     svt_aom_set_txt_controls(ctx, pd_pass == PD_PASS_0 ? 0 : pcs->txt_level, encoder_bit_depth);
+    if (enc_mode >= ENC_M12) {
+        // The few transform blocks tested here almost never repeat: the lookups cost more than they save
+        ctx->txt_ctrls.use_tx_result_cache_qidx_th = 0;
+    }
     svt_aom_set_ist_controls(ctx, enc_mode <= ENC_M11 ? 0 : 1);
     svt_aom_set_cctx_controls(ctx, pd_pass == PD_PASS_0 ? 0 : pcs->cctx_level);
 
