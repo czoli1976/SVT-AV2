@@ -671,8 +671,9 @@ typedef struct CdefSearchControls {
     uint16_t cand_mask[2];
     // Inter pictures search only no filtering plus the strengths picked by the two nearest references
     bool ref_strength_cands;
-    // 1: search only the strengths with secondary strength 0 (when no reference candidates are used); 0: off
-    bool sec0_only;
+    // Strengths searched when no reference candidates are used. 0: all; 1: those with secondary strength 0;
+    // 2: four luma and two chroma strengths, two of the luma ones with a secondary strength
+    uint8_t sec0_only;
     // 1: highest layer inter pictures search only no filtering + the best strength of each nearest reference (shared
     // by luma and chroma); CDEF off if the references picked no filtering; 0: off
     bool best_ref_fs;

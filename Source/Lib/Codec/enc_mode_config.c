@@ -875,7 +875,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_reference_cdef_fs = 0;
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 1: // full search, no shortcuts
@@ -885,7 +885,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 2:
@@ -895,7 +895,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 3:
@@ -905,7 +905,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 4:
@@ -915,7 +915,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = true;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 5:
@@ -925,7 +925,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = true;
+        cdef_ctrls->sec0_only             = 1;
         cdef_ctrls->best_ref_fs           = true;
         break;
     case 6:
@@ -935,7 +935,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = true;
-        cdef_ctrls->sec0_only             = true;
+        cdef_ctrls->sec0_only             = 1;
         cdef_ctrls->best_ref_fs           = true;
         break;
     case 7: // level 6 + CDEF off when most of the nearest references is skip
@@ -945,7 +945,17 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 1;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = true;
-        cdef_ctrls->sec0_only             = true;
+        cdef_ctrls->sec0_only             = 1;
+        cdef_ctrls->best_ref_fs           = true;
+        break;
+    case 8: // level 5 with fewer strengths, chosen to include secondary filtering
+        cdef_ctrls->enabled               = 1;
+        cdef_ctrls->cdef_pick_method      = CDEF_FAST_SEARCH_LVL3;
+        cdef_ctrls->use_reference_cdef_fs = 0;
+        cdef_ctrls->use_skip_detector     = 0;
+        cdef_ctrls->use_qp_strength       = false;
+        cdef_ctrls->ref_strength_cands    = false;
+        cdef_ctrls->sec0_only             = 2;
         cdef_ctrls->best_ref_fs           = true;
         break;
     default:
@@ -2096,8 +2106,10 @@ void svt_aom_sig_deriv_multi_processes_rtc(SequenceControlSet* scs, PictureParen
             } else {
                 cdef_search_level = 5;
             }
-        } else {
+        } else if (enc_mode <= ENC_M11) {
             cdef_search_level = 5;
+        } else {
+            cdef_search_level = 8;
         }
     }
 
