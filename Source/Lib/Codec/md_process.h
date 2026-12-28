@@ -829,6 +829,8 @@ typedef struct ModeDecisionContext {
     bool                          defer_angular_cands;
     uint32_t                      deferred_cand_cnt;
     uint8_t                       y_intra_mode_list[LUMA_MODE_COUNT];
+    uint8_t                       y_intra_mode_pos[LUMA_MODE_COUNT]; // position of each joint mode in the list
+    uint32_t                      y_intra_mode_list_key; // what the list was made for (0: not made yet)
     ModeDecisionCandidate         intra_cand_base;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     ModeDecisionCandidateBuffer*  cand_bf_pool;

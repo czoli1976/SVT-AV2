@@ -6189,6 +6189,33 @@ void fill_angular_cand(const ModeDecisionContext* ctx, ModeDecisionCandidate* ca
     set_intra_cand_mode(cand, &mode_mbmi, ctx->has_uv);
 }
 
+// Make the re-ordered y mode list of the block, unless the list of the previous block is the same one
+static void set_y_intra_mode_list(ModeDecisionContext* ctx, MB_MODE_INFO* mbmi, MACROBLOCKD* xd) {
+    const int left  = av2_get_joint_mode(xd->bottom_left_mbmi);
+    const int above = av2_get_joint_mode(xd->above_right_mbmi);
+    // The list depends on the directional modes of the neighbours and on the size class of the block
+    const BLOCK_SIZE bsize = mbmi->sb_type[PLANE_TYPE_Y];
+    const uint32_t   size  = bsize < BLOCK_8X8 ? 1 : block_size_wide[bsize] * block_size_high[bsize] > 64 ? 3 : 2;
+    const uint32_t   key   = size | (left >= NON_DIRECTIONAL_MODES_COUNT ? left : 0) << 8 |
+        (above >= NON_DIRECTIONAL_MODES_COUNT ? above : 0) << 16;
+    if (key == ctx->y_intra_mode_list_key) {
+        return;
+    }
+    ctx->y_intra_mode_list_key = key;
+    get_y_intra_mode_set(mbmi, xd, ctx->y_intra_mode_list);
+    for (int i = 0; i < LUMA_MODE_COUNT; i++) {
+        ctx->y_intra_mode_pos[ctx->y_intra_mode_list[i]] = i;
+    }
+}
+
+uint64_t svt_av2_y_mode_positions(const ModeDecisionContext* ctx, uint64_t joint_modes) {
+    uint64_t positions = 0;
+    for (; joint_modes; joint_modes &= joint_modes - 1) {
+        positions |= 1ull << ctx->y_intra_mode_pos[svt_ctzll(joint_modes)];
+    }
+    return positions;
+}
+
 uint8_t svt_av2_injected_angle_deltas(const ModeDecisionContext* ctx, uint8_t mode) {
     uint8_t deltas = 0;
     if (mode <= ctx->intra_ctrls.intra_mode_end) {
@@ -6219,8 +6246,8 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
     MB_MODE_INFO mbmi = cand_array[0].mbmi;
     MACROBLOCKD* xd   = &ctx->av2x->e_mbd;
     // Re-ordered y mode list of the block
-    uint8_t* const y_intra_mode_list = ctx->y_intra_mode_list;
-    get_y_intra_mode_set(&mbmi, xd, y_intra_mode_list);
+    const uint8_t* const y_intra_mode_list = ctx->y_intra_mode_list;
+    set_y_intra_mode_list(ctx, &mbmi, xd);
     const BLOCK_SIZE bsize = ctx->blk_geom->bsize;
 
     cand->mbmi.tx_partition_type[0] = TX_PARTITION_NONE;
@@ -6246,10 +6273,10 @@ static void inject_intra_candidates(PictureControlSet* pcs, ModeDecisionContext*
     }
     // Joint modes without an angle delta: the non-directional modes, then the middle one of each group of 7 angles
     const uint64_t no_delta = 0x1f | 0x0002040810204081ull << (NON_DIRECTIONAL_MODES_COUNT + MAX_ANGLE_DELTA);
-    for (int mode_idx = INTRA_MODE_START; mode_idx < LUMA_MODE_COUNT; ++mode_idx) {
-        if (ctx->defer_angular_cands && !(no_delta >> y_intra_mode_list[mode_idx] & 1)) {
-            continue;
-        }
+    uint64_t       positions = ctx->defer_angular_cands ? svt_av2_y_mode_positions(ctx, no_delta)
+                                                        : (1ull << LUMA_MODE_COUNT) - 1;
+    for (; positions; positions &= positions - 1) {
+        const int mode_idx            = svt_ctzll(positions);
         mbmi.y_mode_idx               = mode_idx;
         mbmi.joint_y_mode_delta_angle = y_intra_mode_list[mode_idx];
         // the below function changes the mbmi->mode based on the mode_idx
