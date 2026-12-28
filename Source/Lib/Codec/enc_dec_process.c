@@ -1857,6 +1857,11 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             // PD_PASS_0 produces only decision info, so PD_PASS_1 must restart
                             // from the SB entry state.
                             md_ctx->pd_pass = PD_PASS_0;
+                            // Keep this id in step with subpel_cache_on in md_subpel_search().
+                            if (pcs->scs->static_config.rtc &&
+                                (pcs->enc_mode <= ENC_M1 || pcs->enc_mode >= ENC_M10)) {
+                                md_ctx->subpel_cache_sb_id++;
+                            }
                             md_ctx->mds0_dist_cache_sb_id++;
                             sig_deriv_enc_dec(scs, pcs, md_ctx);
 
