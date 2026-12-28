@@ -110,50 +110,56 @@ static void svt_av2_save_tile_row_boundary_lines(uint8_t* src, int32_t src_strid
 
     AV2_COMMON* av2cm = cm->child_pcs->ppcs->av2_cm;
 
-    const AV2PixelRect tile_rect = av2_whole_frame_rect(av2cm, is_uv);
-    const int32_t      stripe0   = 0;
+    const int32_t plane_height = (av2cm->mi_params.mi_rows << MI_SIZE_LOG2) >> ss_y;
 
-    int32_t plane_height = (av2cm->mi_params.mi_rows << MI_SIZE_LOG2) >> ss_y;
+    // The stripes restart at every tile row
+    int32_t stripe0 = 0;
+    for (int32_t tile_row = 0; tile_row < av2cm->tiles.rows; ++tile_row) {
+        TileInfo tile_info;
+        av2_tile_init(&tile_info, av2cm, tile_row, 0);
+        const AV2PixelRect tile_rect = av2_get_tile_rect(&tile_info, av2cm, is_uv);
 
-    int32_t tile_stripe;
-    for (tile_stripe = 0;; ++tile_stripe) {
-        const int32_t rel_y0 = AOMMAX(0, tile_stripe * stripe_height - stripe_off);
-        const int32_t y0     = tile_rect.top + rel_y0;
-        if (y0 >= tile_rect.bottom) {
-            break;
-        }
-
-        const int32_t rel_y1 = (tile_stripe + 1) * stripe_height - stripe_off;
-        const int32_t y1     = AOMMIN(tile_rect.top + rel_y1, tile_rect.bottom);
-
-        const int32_t frame_stripe = stripe0 + tile_stripe;
-
-        int32_t use_deblock_above, use_deblock_below;
-        use_deblock_above = (frame_stripe > 0);
-        use_deblock_below = (y1 < plane_height);
-
-        if (!after_cdef) {
-            if (use_deblock_above) {
-                save_deblock_boundary_lines(src,
-                                            src_stride,
-                                            src_width,
-                                            src_height,
-                                            y0 - RESTORATION_CTX_VERT,
-                                            frame_stripe,
-                                            use_highbd,
-                                            1,
-                                            boundaries);
+        for (int32_t tile_stripe = 0;; ++tile_stripe) {
+            const int32_t rel_y0 = AOMMAX(0, tile_stripe * stripe_height - stripe_off);
+            const int32_t y0     = tile_rect.top + rel_y0;
+            if (y0 >= tile_rect.bottom) {
+                stripe0 += tile_stripe;
+                break;
             }
-            if (use_deblock_below) {
-                save_deblock_boundary_lines(
-                    src, src_stride, src_width, src_height, y1, frame_stripe, use_highbd, 0, boundaries);
-            }
-        } else {
-            if (!use_deblock_above) {
-                save_cdef_boundary_lines(src, src_stride, src_width, y0, frame_stripe, use_highbd, 1, boundaries);
-            }
-            if (!use_deblock_below) {
-                save_cdef_boundary_lines(src, src_stride, src_width, y1 - 1, frame_stripe, use_highbd, 0, boundaries);
+
+            const int32_t rel_y1 = (tile_stripe + 1) * stripe_height - stripe_off;
+            const int32_t y1     = AOMMIN(tile_rect.top + rel_y1, tile_rect.bottom);
+
+            const int32_t frame_stripe = stripe0 + tile_stripe;
+
+            // The filters cross the tile edges, so only the frame edges use the CDEF rows
+            const int32_t use_deblock_above = (frame_stripe > 0);
+            const int32_t use_deblock_below = (y1 < plane_height);
+
+            if (!after_cdef) {
+                if (use_deblock_above) {
+                    save_deblock_boundary_lines(src,
+                                                src_stride,
+                                                src_width,
+                                                src_height,
+                                                y0 - RESTORATION_CTX_VERT,
+                                                frame_stripe,
+                                                use_highbd,
+                                                1,
+                                                boundaries);
+                }
+                if (use_deblock_below) {
+                    save_deblock_boundary_lines(
+                        src, src_stride, src_width, src_height, y1, frame_stripe, use_highbd, 0, boundaries);
+                }
+            } else {
+                if (!use_deblock_above) {
+                    save_cdef_boundary_lines(src, src_stride, src_width, y0, frame_stripe, use_highbd, 1, boundaries);
+                }
+                if (!use_deblock_below) {
+                    save_cdef_boundary_lines(
+                        src, src_stride, src_width, y1 - 1, frame_stripe, use_highbd, 0, boundaries);
+                }
             }
         }
     }
@@ -184,16 +190,23 @@ void svt_av2_loop_restoration_save_boundary_lines(const Yv12BufferConfig* frame,
 // PER-PICTURE BUFFER ALLOCATION
 // ===================================================================================================
 
+// Stripes of the frame. They restart at every tile row.
+int32_t svt_av2_count_lr_stripes(const Av1Common* cm, int32_t mi_rows) {
+    int32_t num_stripes = 0;
+    for (int32_t tile_row = 0; tile_row < cm->tiles_info.tile_rows; ++tile_row) {
+        const int32_t mi_row_start = cm->tiles_info.tile_row_start_mi[tile_row];
+        const int32_t mi_row_end   = AOMMIN(cm->tiles_info.tile_row_start_mi[tile_row + 1], mi_rows);
+        num_stripes += (RESTORATION_UNIT_OFFSET + ((mi_row_end - mi_row_start) << MI_SIZE_LOG2) + 63) / 64;
+    }
+    return num_stripes;
+}
+
 // Allocates the per-plane stripe-boundary buffers on pcs->rst_info (assumes restoration_unit_size set).
 SvtErrorType svt_av2_alloc_restoration_buffers(PictureControlSet* pcs, Av1Common* cm) {
     SvtErrorType  return_error = SVT_ErrorNone;
     const int32_t num_planes   = 3;
 
-    // Single tile row: stripe count for the whole frame.
-    const int32_t mi_h        = cm->mi_rows;
-    const int32_t ext_h       = RESTORATION_UNIT_OFFSET + (mi_h << MI_SIZE_LOG2);
-    const int32_t num_stripes = (ext_h + 63) / 64;
-    pcs->rst_end_stripe[0]    = num_stripes;
+    const int32_t num_stripes = svt_av2_count_lr_stripes(cm, cm->mi_rows);
 
     const int32_t frame_w = cm->frm_size.frame_width;
     for (int32_t p = 0; p < num_planes; ++p) {
@@ -505,9 +518,7 @@ static void lr_setup_x(MACROBLOCK* x, ModeCosts* mode_costs, PictureControlSet* 
 // Bridge the saved stripe boundaries into av2cm->rst_info (the two structs differ: uint8_t*/no count
 // vs uint16_t*/num_stripes).
 static void lr_bridge_boundaries(AV2_COMMON* av2cm, PictureControlSet* pcs, int num_planes, bool is_16bit) {
-    const int mi_rows     = av2cm->mi_params.mi_rows;
-    const int ext_h       = RESTORATION_UNIT_OFFSET + (mi_rows << MI_SIZE_LOG2);
-    const int num_stripes = (ext_h + 63) / 64;
+    const int num_stripes = svt_av2_count_lr_stripes(pcs->ppcs->av1_cm, av2cm->mi_params.mi_rows);
     for (int p = 0; p < num_planes; p++) {
         const Sv1RestorationStripeBoundaries* av1b   = &pcs->rst_info[p].boundaries;
         RestorationStripeBoundaries*          av2b   = &av2cm->rst_info[p].boundaries;

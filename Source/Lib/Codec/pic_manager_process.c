@@ -916,13 +916,14 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
             // pointers which point to the actually allocated locations, so av2_cm doesn't
             // need to reallocate all the grids.
             memcpy(&av2_cm->mi_params, child_pcs->mi_params, sizeof(av2_cm->mi_params));
-            av2_get_tile_limits(
-                &av2_cm->tiles, av2_cm->mi_params.mi_rows, av2_cm->mi_params.mi_cols, av2_cm->mib_size_log2);
-            av2_cm->tiles.uniform_spacing = 1;
-            av2_cm->tiles.log2_cols       = 0;
-            av2_cm->tiles.log2_rows       = 0;
-            av2_calculate_tile_cols(&av2_cm->tiles);
-            av2_calculate_tile_rows(&av2_cm->tiles);
+            // The layout of the sequence header, in units of the SB size of the frame
+            svt_av2_set_uniform_tiles(&av2_cm->tiles,
+                                      av2_cm->mi_params.mi_rows,
+                                      av2_cm->mi_params.mi_cols,
+                                      av2_cm->mib_size_log2,
+                                      av2_cm->seq_params.mib_size_log2,
+                                      av2_cm->seq_params.tile_params.tile_info.log2_cols,
+                                      av2_cm->seq_params.tile_params.tile_info.log2_rows);
             if (av2_cm->cur_frame == NULL) {
                 av2_cm->cur_frame      = &child_pcs->avm_ref_buf;
                 av2_cm->cur_frame->mvs = NULL;
