@@ -17,6 +17,8 @@
  * (av2_trellis_loop_diagonal_st8) against the C reference:
  * - av2_trellis_loop_diagonal_st8_avx2
  * - av2_trellis_loop_diagonal_st8_neon
+ * and for the whole search (av2_trellis_search_st8):
+ * - av2_trellis_search_st8_neon
  *
  ******************************************************************************/
 
@@ -44,9 +46,12 @@ namespace {
 using TrellisLoopFunc = void (*)(const tcq_param_t *p, int scan_hi, int scan_lo,
                                  tcq_ctx_t *tcq_ctx, tcq_node_t *trellis);
 
+using TrellisSearchFunc = decltype(&av2_trellis_search_st8_c);
+
 struct TrellisLoopParam {
     TrellisLoopFunc tst_func;
     SvtCpuFlags required;
+    TrellisSearchFunc search_func;  // NULL if not implemented
 };
 
 // One base qindex per coefficient CDF set (get_q_ctx() in entropy.c).
@@ -137,7 +142,7 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
     // large: very low qindex and coefficients near the int16 limit, so the
     // trellis index reaches its INT16_MAX clamp.
     void RunOne(TX_SIZE tx_size, const LV_MAP_COEFF_COST *txb_costs, bool ties,
-                bool large) {
+                bool large, bool small) {
         const int bwl = get_txb_bwl(tx_size);
         const int height = get_txb_high(tx_size);
         const int n = height << bwl;
@@ -164,6 +169,11 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
             if (large && Rand(2)) {
                 tcoeff_[pos] =
                     (tran_low_t)(20000 + Rand(12768)) * (Rand(2) ? -1 : 1);
+            }
+            if (small && Rand(16)) {
+                const int limit =
+                    AVMMAX((3 * dequant_[pos != 0]) >> (3 + log_scale), 1);
+                tcoeff_[pos] = Rand(limit) * (Rand(2) ? -1 : 1);
             }
             block_eob_rate_[si] = (uint16_t)Rand(6000);
         }
@@ -286,9 +296,39 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
             ASSERT_EQ(ref_dqcoeff_[i], tst_dqcoeff_[i])
                 << "tx_size " << tx_size << " eob " << eob << " at " << i;
         }
+
+        // The whole search: same path without the trellis of the loop.
+        if (!p_.search_func)
+            return;
+        memset(tst_qcoeff_, 0, sizeof(tst_qcoeff_));
+        memset(tst_dqcoeff_, 0, sizeof(tst_dqcoeff_));
+        tcq_ctx_t search_ctx = ctx;
+        const int search_eob = p_.search_func(&p,
+                                              eob - 1,
+                                              &search_ctx,
+                                              tst_trellis_,
+                                              tst_qcoeff_,
+                                              tst_dqcoeff_,
+                                              &tst_rate,
+                                              &tst_cost);
+        ASSERT_EQ(ref_eob, search_eob)
+            << "tx_size " << tx_size << " eob " << eob;
+        ASSERT_EQ(ref_rate, tst_rate)
+            << "tx_size " << tx_size << " eob " << eob;
+        ASSERT_EQ(ref_cost, tst_cost)
+            << "tx_size " << tx_size << " eob " << eob;
+        for (int i = 0; i < n; ++i) {
+            ASSERT_EQ(ref_qcoeff_[i], tst_qcoeff_[i])
+                << "tx_size " << tx_size << " eob " << eob << " at " << i;
+            ASSERT_EQ(ref_dqcoeff_[i], tst_dqcoeff_[i])
+                << "tx_size " << tx_size << " eob " << eob << " at " << i;
+        }
     }
 
-    void RunRandomTest(int iterations, bool ties, bool large = false) {
+    // small: the short path of the search, for coefficients with the candidate
+    // levels 0 to 2.
+    void RunRandomTest(int iterations, bool ties, bool large = false,
+                       bool small = false) {
         for (int t = 0; t < TX_SIZES_ALL; ++t) {
             const TX_SIZE tx_size = (TX_SIZE)t;
             const TX_SIZE txs_ctx = get_txsize_entropy_ctx(tx_size);
@@ -296,7 +336,7 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
                 const LV_MAP_COEFF_COST *txb_costs =
                     &costs_[c]->coeff_costs[txs_ctx][PLANE_TYPE_Y];
                 for (int iter = 0; iter < iterations; ++iter) {
-                    RunOne(tx_size, txb_costs, ties, large);
+                    RunOne(tx_size, txb_costs, ties, large, small);
                     if (HasFatalFailure())
                         return;
                 }
@@ -335,20 +375,25 @@ TEST_P(AvmTrellisQuantTest, MatchesCOnLargeLevels) {
     RunRandomTest(60, false, true);
 }
 
+TEST_P(AvmTrellisQuantTest, MatchesCOnSmallLevels) {
+    RunRandomTest(200, false, false, true);
+}
+
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(AvmTrellisQuantTest);
 
 #ifdef ARCH_X86_64
 INSTANTIATE_TEST_SUITE_P(AVX2, AvmTrellisQuantTest,
                          ::testing::Values(TrellisLoopParam{
                              av2_trellis_loop_diagonal_st8_avx2,
-                             SVT_CPU_FLAGS_AVX2}));
+                             SVT_CPU_FLAGS_AVX2, nullptr}));
 #endif  // ARCH_X86_64
 
 #if ARCH_AARCH64
 INSTANTIATE_TEST_SUITE_P(NEON, AvmTrellisQuantTest,
                          ::testing::Values(TrellisLoopParam{
                              av2_trellis_loop_diagonal_st8_neon,
-                             SVT_CPU_FLAGS_NEON}));
+                             SVT_CPU_FLAGS_NEON,
+                             av2_trellis_search_st8_neon}));
 #endif  // ARCH_AARCH64
 
 }  // namespace
