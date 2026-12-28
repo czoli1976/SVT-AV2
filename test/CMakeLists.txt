@@ -64,6 +64,7 @@ set(arch_neutral_files
     MetadataBufferTest.cc
     MultiviewGainTest.cc
     MultiviewTest.cc
+    MvCostTableTest.cc
     unit_test.h
     unit_test_utility.c
     unit_test_utility.h
@@ -75,6 +76,7 @@ set(arch_neutral_files
     PicBufferDescPoolTest.cc
     SingleThreadKernelDispatcherTest.cc
     TestEnv.c
+    TxCacheHashTest.cc
     acm_random.h
     random.h
     util.h
@@ -91,6 +93,7 @@ set(multi_arch_files
     AvmLbdCcsoTest.cc
     AvmLbdConvolveTest.cc
     AvmLbdDrPredTest.cc
+    AvmLbdIbpTest.cc
     AvmLbdIntraPredTest.cc
     AvmLbdMotionSearchTest.cc
     AvmOptflowRefineTest.cc
@@ -159,6 +162,9 @@ endif()
 
 if(NOT COMPILE_C_ONLY AND HAVE_ARM_PLATFORM)
   set(arm_arch_lib_list $<TARGET_OBJECTS:ASM_NEON>)
+  if(ENABLE_ARM_CRC32)
+    list(APPEND arm_arch_lib_list $<TARGET_OBJECTS:ASM_ARM_CRC32>)
+  endif()
   if(ENABLE_NEON_RDM)
     list(APPEND arm_arch_lib_list $<TARGET_OBJECTS:ASM_NEON_RDM>)
   endif()

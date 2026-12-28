@@ -1729,7 +1729,7 @@ uint16_t svt_aom_get_max_can_count(EncMode enc_mode) {
     } else if (enc_mode <= ENC_M9) {
         mem_max_can_count = 190;
     } else {
-        mem_max_can_count = 80;
+        mem_max_can_count = 190;
     }
     return mem_max_can_count;
 }
@@ -2038,16 +2038,16 @@ void svt_aom_sig_deriv_multi_processes_rtc(SequenceControlSet* scs, PictureParen
             if (pcs->input_resolution <= INPUT_SIZE_360p_RANGE) {
                 cdef_search_level = 6;
             } else {
-                cdef_search_level = is_islice ? 5 : 8;
+                cdef_search_level = 5;
             }
         } else if (!flat_rtc && enc_mode <= ENC_M9) {
             if (pcs->input_resolution <= INPUT_SIZE_360p_RANGE) {
                 cdef_search_level = 7;
             } else {
-                cdef_search_level = is_islice ? 5 : 8;
+                cdef_search_level = 5;
             }
         } else {
-            cdef_search_level = is_islice ? 5 : 8;
+            cdef_search_level = 5;
         }
     }
 
@@ -7827,11 +7827,9 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
     }
 
     // Set RDOQ level
-    if ((!flat_rtc && enc_mode <= ENC_M8) || (flat_rtc && enc_mode <= ENC_M9)) {
-        pcs->rdoq_level = 1;
-    } else {
-        pcs->rdoq_level = is_islice ? 1 : 0;
-    }
+    // TCQ is signaled for the whole sequence and only runs with RDOQ: the decoder would dequantize a picture without RDOQ
+    // with TCQ
+    pcs->rdoq_level = 1;
 
     // Set TCQ level
     if (enc_mode <= ENC_M0) {

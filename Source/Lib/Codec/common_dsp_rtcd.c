@@ -341,6 +341,12 @@ int svt_aom_library_built_for_unit_tests(void) {
     SET_FUNCTION_AVX512(ptr, avx512)
 #elif defined ARCH_AARCH64
 
+#if HAVE_ARM_CRC32
+#define SET_FUNCTION_ARM_CRC32(ptr, crc32) SET_FUNCTION(ptr, crc32, SVT_CPU_FLAGS_ARM_CRC32)
+#else // HAVE_ARM_CRC32
+#define SET_FUNCTION_ARM_CRC32(ptr, crc32)
+#endif // HAVE_ARM_CRC32
+
 #if HAVE_NEON_RDM
 #define SET_FUNCTION_NEON_RDM(ptr, neon_rdm) SET_FUNCTION(ptr, neon_rdm, SVT_CPU_FLAGS_NEON_RDM)
 #else // HAVE_NEON_RDM
@@ -481,6 +487,14 @@ int svt_aom_library_built_for_unit_tests(void) {
 #define SET_NEON_NEON_I8MM_SVE(ptr, c, neon, neon_i8mm, sve)    SET_FUNCTIONS_NEON(ptr, c, neon, 0, 0, neon_i8mm, sve, 0)
 #define SET_NEON_SVE(ptr, c, neon, sve)                         SET_FUNCTIONS_NEON(ptr, c, neon, 0, 0, 0, sve, 0)
 #define SET_NEON_SVE2(ptr, c, neon, sve2)                       SET_FUNCTIONS_NEON(ptr, c, neon, 0, 0, 0, 0, sve2)
+/* CRC32 is optional even where Neon is guaranteed, so keep the C fallback */
+#define SET_ARM_CRC32(ptr, c, crc32)       \
+    do {                                   \
+        CHECK_PTR_IS_NOT_SET(ptr)          \
+        SET_FUNCTION_C(ptr, c)             \
+        SET_FUNCTION_ARM_CRC32(ptr, crc32) \
+        CHECK_PTR_IS_SET(ptr)              \
+    } while (0)
 #endif
 
 // Thread-safe RTCD initialization using lazily-initialized mutex
@@ -1410,6 +1424,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
              av2_wienerns_gather_features_1x16_avx2);
     SET_SSE2(avm_highbd_8_mse16x16, avm_highbd_8_mse16x16_c, avm_highbd_8_mse16x16_sse2);
     SET_SSE42(av2_tx_cache_hash, av2_tx_cache_hash_c, av2_tx_cache_hash_sse4_2);
+    SET_ONLY_C(ibp_dr_prediction_z1_lbd, ibp_dr_prediction_z1_lbd_c);
+    SET_ONLY_C(ibp_dr_prediction_z3_lbd, ibp_dr_prediction_z3_lbd_c);
     SET_AVX2(av2_fwd_cross_chroma_tx_block, av2_fwd_cross_chroma_tx_block_c, av2_fwd_cross_chroma_tx_block_avx2);
     SET_AVX2(av2_inv_cross_chroma_tx_block, av2_inv_cross_chroma_tx_block_c, av2_inv_cross_chroma_tx_block_avx2);
     SET_SSE2_AVX2(av2_highbd_block_error, av2_highbd_block_error_c, av2_highbd_block_error_sse2, av2_highbd_block_error_avx2);
@@ -1594,9 +1610,9 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_highbd_dr_prediction_z1_idif, av2_highbd_dr_prediction_z1_idif_c);
     SET_ONLY_C(av2_highbd_dr_prediction_z2_idif, av2_highbd_dr_prediction_z2_idif_c);
     SET_ONLY_C(av2_highbd_dr_prediction_z3_idif, av2_highbd_dr_prediction_z3_idif_c);
-    SET_ONLY_C(av2_dr_prediction_z1_idif, av2_dr_prediction_z1_idif_c);
-    SET_ONLY_C(av2_dr_prediction_z2_idif, av2_dr_prediction_z2_idif_c);
-    SET_ONLY_C(av2_dr_prediction_z3_idif, av2_dr_prediction_z3_idif_c);
+    SET_NEON(av2_dr_prediction_z1_idif, av2_dr_prediction_z1_idif_c, av2_dr_prediction_z1_idif_neon);
+    SET_NEON(av2_dr_prediction_z2_idif, av2_dr_prediction_z2_idif_c, av2_dr_prediction_z2_idif_neon);
+    SET_NEON(av2_dr_prediction_z3_idif, av2_dr_prediction_z3_idif_c, av2_dr_prediction_z3_idif_neon);
     SET_NEON(svt_aom_paeth_predictor_4x4, svt_aom_paeth_predictor_4x4_c, svt_aom_paeth_predictor_4x4_neon);
     SET_NEON(svt_aom_paeth_predictor_4x8, svt_aom_paeth_predictor_4x8_c, svt_aom_paeth_predictor_4x8_neon);
     SET_NEON(svt_aom_paeth_predictor_4x16, svt_aom_paeth_predictor_4x16_c, svt_aom_paeth_predictor_4x16_neon);
@@ -2161,81 +2177,81 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(avm_highbd_ibp_dc_predictor_64x8, avm_highbd_ibp_dc_predictor_64x8_c);
     SET_ONLY_C(avm_highbd_ibp_dc_predictor_4x64, avm_highbd_ibp_dc_predictor_4x64_c);
     SET_ONLY_C(avm_highbd_ibp_dc_predictor_64x4, avm_highbd_ibp_dc_predictor_64x4_c);
-    SET_ONLY_C(avm_smooth_predictor_4x4, avm_smooth_predictor_4x4_c);
-    SET_ONLY_C(avm_smooth_predictor_8x8, avm_smooth_predictor_8x8_c);
-    SET_ONLY_C(avm_smooth_predictor_16x16, avm_smooth_predictor_16x16_c);
-    SET_ONLY_C(avm_smooth_predictor_32x32, avm_smooth_predictor_32x32_c);
-    SET_ONLY_C(avm_smooth_predictor_64x64, avm_smooth_predictor_64x64_c);
-    SET_ONLY_C(avm_smooth_predictor_4x8, avm_smooth_predictor_4x8_c);
-    SET_ONLY_C(avm_smooth_predictor_8x4, avm_smooth_predictor_8x4_c);
-    SET_ONLY_C(avm_smooth_predictor_8x16, avm_smooth_predictor_8x16_c);
-    SET_ONLY_C(avm_smooth_predictor_16x8, avm_smooth_predictor_16x8_c);
-    SET_ONLY_C(avm_smooth_predictor_16x32, avm_smooth_predictor_16x32_c);
-    SET_ONLY_C(avm_smooth_predictor_32x16, avm_smooth_predictor_32x16_c);
-    SET_ONLY_C(avm_smooth_predictor_32x64, avm_smooth_predictor_32x64_c);
-    SET_ONLY_C(avm_smooth_predictor_64x32, avm_smooth_predictor_64x32_c);
-    SET_ONLY_C(avm_smooth_predictor_4x16, avm_smooth_predictor_4x16_c);
-    SET_ONLY_C(avm_smooth_predictor_16x4, avm_smooth_predictor_16x4_c);
-    SET_ONLY_C(avm_smooth_predictor_8x32, avm_smooth_predictor_8x32_c);
-    SET_ONLY_C(avm_smooth_predictor_32x8, avm_smooth_predictor_32x8_c);
-    SET_ONLY_C(avm_smooth_predictor_16x64, avm_smooth_predictor_16x64_c);
-    SET_ONLY_C(avm_smooth_predictor_64x16, avm_smooth_predictor_64x16_c);
-    SET_ONLY_C(avm_smooth_predictor_4x32, avm_smooth_predictor_4x32_c);
-    SET_ONLY_C(avm_smooth_predictor_32x4, avm_smooth_predictor_32x4_c);
-    SET_ONLY_C(avm_smooth_predictor_8x64, avm_smooth_predictor_8x64_c);
-    SET_ONLY_C(avm_smooth_predictor_64x8, avm_smooth_predictor_64x8_c);
-    SET_ONLY_C(avm_smooth_predictor_4x64, avm_smooth_predictor_4x64_c);
-    SET_ONLY_C(avm_smooth_predictor_64x4, avm_smooth_predictor_64x4_c);
-    SET_ONLY_C(avm_smooth_v_predictor_4x4, avm_smooth_v_predictor_4x4_c);
-    SET_ONLY_C(avm_smooth_v_predictor_8x8, avm_smooth_v_predictor_8x8_c);
-    SET_ONLY_C(avm_smooth_v_predictor_16x16, avm_smooth_v_predictor_16x16_c);
-    SET_ONLY_C(avm_smooth_v_predictor_32x32, avm_smooth_v_predictor_32x32_c);
-    SET_ONLY_C(avm_smooth_v_predictor_64x64, avm_smooth_v_predictor_64x64_c);
-    SET_ONLY_C(avm_smooth_v_predictor_4x8, avm_smooth_v_predictor_4x8_c);
-    SET_ONLY_C(avm_smooth_v_predictor_8x4, avm_smooth_v_predictor_8x4_c);
-    SET_ONLY_C(avm_smooth_v_predictor_8x16, avm_smooth_v_predictor_8x16_c);
-    SET_ONLY_C(avm_smooth_v_predictor_16x8, avm_smooth_v_predictor_16x8_c);
-    SET_ONLY_C(avm_smooth_v_predictor_16x32, avm_smooth_v_predictor_16x32_c);
-    SET_ONLY_C(avm_smooth_v_predictor_32x16, avm_smooth_v_predictor_32x16_c);
-    SET_ONLY_C(avm_smooth_v_predictor_32x64, avm_smooth_v_predictor_32x64_c);
-    SET_ONLY_C(avm_smooth_v_predictor_64x32, avm_smooth_v_predictor_64x32_c);
-    SET_ONLY_C(avm_smooth_v_predictor_4x16, avm_smooth_v_predictor_4x16_c);
-    SET_ONLY_C(avm_smooth_v_predictor_16x4, avm_smooth_v_predictor_16x4_c);
-    SET_ONLY_C(avm_smooth_v_predictor_8x32, avm_smooth_v_predictor_8x32_c);
-    SET_ONLY_C(avm_smooth_v_predictor_32x8, avm_smooth_v_predictor_32x8_c);
-    SET_ONLY_C(avm_smooth_v_predictor_16x64, avm_smooth_v_predictor_16x64_c);
-    SET_ONLY_C(avm_smooth_v_predictor_64x16, avm_smooth_v_predictor_64x16_c);
-    SET_ONLY_C(avm_smooth_v_predictor_4x32, avm_smooth_v_predictor_4x32_c);
-    SET_ONLY_C(avm_smooth_v_predictor_32x4, avm_smooth_v_predictor_32x4_c);
-    SET_ONLY_C(avm_smooth_v_predictor_8x64, avm_smooth_v_predictor_8x64_c);
-    SET_ONLY_C(avm_smooth_v_predictor_64x8, avm_smooth_v_predictor_64x8_c);
-    SET_ONLY_C(avm_smooth_v_predictor_4x64, avm_smooth_v_predictor_4x64_c);
-    SET_ONLY_C(avm_smooth_v_predictor_64x4, avm_smooth_v_predictor_64x4_c);
-    SET_ONLY_C(avm_smooth_h_predictor_4x4, avm_smooth_h_predictor_4x4_c);
-    SET_ONLY_C(avm_smooth_h_predictor_8x8, avm_smooth_h_predictor_8x8_c);
-    SET_ONLY_C(avm_smooth_h_predictor_16x16, avm_smooth_h_predictor_16x16_c);
-    SET_ONLY_C(avm_smooth_h_predictor_32x32, avm_smooth_h_predictor_32x32_c);
-    SET_ONLY_C(avm_smooth_h_predictor_64x64, avm_smooth_h_predictor_64x64_c);
-    SET_ONLY_C(avm_smooth_h_predictor_4x8, avm_smooth_h_predictor_4x8_c);
-    SET_ONLY_C(avm_smooth_h_predictor_8x4, avm_smooth_h_predictor_8x4_c);
-    SET_ONLY_C(avm_smooth_h_predictor_8x16, avm_smooth_h_predictor_8x16_c);
-    SET_ONLY_C(avm_smooth_h_predictor_16x8, avm_smooth_h_predictor_16x8_c);
-    SET_ONLY_C(avm_smooth_h_predictor_16x32, avm_smooth_h_predictor_16x32_c);
-    SET_ONLY_C(avm_smooth_h_predictor_32x16, avm_smooth_h_predictor_32x16_c);
-    SET_ONLY_C(avm_smooth_h_predictor_32x64, avm_smooth_h_predictor_32x64_c);
-    SET_ONLY_C(avm_smooth_h_predictor_64x32, avm_smooth_h_predictor_64x32_c);
-    SET_ONLY_C(avm_smooth_h_predictor_4x16, avm_smooth_h_predictor_4x16_c);
-    SET_ONLY_C(avm_smooth_h_predictor_16x4, avm_smooth_h_predictor_16x4_c);
-    SET_ONLY_C(avm_smooth_h_predictor_8x32, avm_smooth_h_predictor_8x32_c);
-    SET_ONLY_C(avm_smooth_h_predictor_32x8, avm_smooth_h_predictor_32x8_c);
-    SET_ONLY_C(avm_smooth_h_predictor_16x64, avm_smooth_h_predictor_16x64_c);
-    SET_ONLY_C(avm_smooth_h_predictor_64x16, avm_smooth_h_predictor_64x16_c);
-    SET_ONLY_C(avm_smooth_h_predictor_4x32, avm_smooth_h_predictor_4x32_c);
-    SET_ONLY_C(avm_smooth_h_predictor_32x4, avm_smooth_h_predictor_32x4_c);
-    SET_ONLY_C(avm_smooth_h_predictor_8x64, avm_smooth_h_predictor_8x64_c);
-    SET_ONLY_C(avm_smooth_h_predictor_64x8, avm_smooth_h_predictor_64x8_c);
-    SET_ONLY_C(avm_smooth_h_predictor_4x64, avm_smooth_h_predictor_4x64_c);
-    SET_ONLY_C(avm_smooth_h_predictor_64x4, avm_smooth_h_predictor_64x4_c);
+    SET_NEON(avm_smooth_predictor_4x4, avm_smooth_predictor_4x4_c, avm_smooth_predictor_4x4_neon);
+    SET_NEON(avm_smooth_predictor_8x8, avm_smooth_predictor_8x8_c, avm_smooth_predictor_8x8_neon);
+    SET_NEON(avm_smooth_predictor_16x16, avm_smooth_predictor_16x16_c, avm_smooth_predictor_16x16_neon);
+    SET_NEON(avm_smooth_predictor_32x32, avm_smooth_predictor_32x32_c, avm_smooth_predictor_32x32_neon);
+    SET_NEON(avm_smooth_predictor_64x64, avm_smooth_predictor_64x64_c, avm_smooth_predictor_64x64_neon);
+    SET_NEON(avm_smooth_predictor_4x8, avm_smooth_predictor_4x8_c, avm_smooth_predictor_4x8_neon);
+    SET_NEON(avm_smooth_predictor_8x4, avm_smooth_predictor_8x4_c, avm_smooth_predictor_8x4_neon);
+    SET_NEON(avm_smooth_predictor_8x16, avm_smooth_predictor_8x16_c, avm_smooth_predictor_8x16_neon);
+    SET_NEON(avm_smooth_predictor_16x8, avm_smooth_predictor_16x8_c, avm_smooth_predictor_16x8_neon);
+    SET_NEON(avm_smooth_predictor_16x32, avm_smooth_predictor_16x32_c, avm_smooth_predictor_16x32_neon);
+    SET_NEON(avm_smooth_predictor_32x16, avm_smooth_predictor_32x16_c, avm_smooth_predictor_32x16_neon);
+    SET_NEON(avm_smooth_predictor_32x64, avm_smooth_predictor_32x64_c, avm_smooth_predictor_32x64_neon);
+    SET_NEON(avm_smooth_predictor_64x32, avm_smooth_predictor_64x32_c, avm_smooth_predictor_64x32_neon);
+    SET_NEON(avm_smooth_predictor_4x16, avm_smooth_predictor_4x16_c, avm_smooth_predictor_4x16_neon);
+    SET_NEON(avm_smooth_predictor_16x4, avm_smooth_predictor_16x4_c, avm_smooth_predictor_16x4_neon);
+    SET_NEON(avm_smooth_predictor_8x32, avm_smooth_predictor_8x32_c, avm_smooth_predictor_8x32_neon);
+    SET_NEON(avm_smooth_predictor_32x8, avm_smooth_predictor_32x8_c, avm_smooth_predictor_32x8_neon);
+    SET_NEON(avm_smooth_predictor_16x64, avm_smooth_predictor_16x64_c, avm_smooth_predictor_16x64_neon);
+    SET_NEON(avm_smooth_predictor_64x16, avm_smooth_predictor_64x16_c, avm_smooth_predictor_64x16_neon);
+    SET_NEON(avm_smooth_predictor_4x32, avm_smooth_predictor_4x32_c, avm_smooth_predictor_4x32_neon);
+    SET_NEON(avm_smooth_predictor_32x4, avm_smooth_predictor_32x4_c, avm_smooth_predictor_32x4_neon);
+    SET_NEON(avm_smooth_predictor_8x64, avm_smooth_predictor_8x64_c, avm_smooth_predictor_8x64_neon);
+    SET_NEON(avm_smooth_predictor_64x8, avm_smooth_predictor_64x8_c, avm_smooth_predictor_64x8_neon);
+    SET_NEON(avm_smooth_predictor_4x64, avm_smooth_predictor_4x64_c, avm_smooth_predictor_4x64_neon);
+    SET_NEON(avm_smooth_predictor_64x4, avm_smooth_predictor_64x4_c, avm_smooth_predictor_64x4_neon);
+    SET_NEON(avm_smooth_v_predictor_4x4, avm_smooth_v_predictor_4x4_c, avm_smooth_v_predictor_4x4_neon);
+    SET_NEON(avm_smooth_v_predictor_8x8, avm_smooth_v_predictor_8x8_c, avm_smooth_v_predictor_8x8_neon);
+    SET_NEON(avm_smooth_v_predictor_16x16, avm_smooth_v_predictor_16x16_c, avm_smooth_v_predictor_16x16_neon);
+    SET_NEON(avm_smooth_v_predictor_32x32, avm_smooth_v_predictor_32x32_c, avm_smooth_v_predictor_32x32_neon);
+    SET_NEON(avm_smooth_v_predictor_64x64, avm_smooth_v_predictor_64x64_c, avm_smooth_v_predictor_64x64_neon);
+    SET_NEON(avm_smooth_v_predictor_4x8, avm_smooth_v_predictor_4x8_c, avm_smooth_v_predictor_4x8_neon);
+    SET_NEON(avm_smooth_v_predictor_8x4, avm_smooth_v_predictor_8x4_c, avm_smooth_v_predictor_8x4_neon);
+    SET_NEON(avm_smooth_v_predictor_8x16, avm_smooth_v_predictor_8x16_c, avm_smooth_v_predictor_8x16_neon);
+    SET_NEON(avm_smooth_v_predictor_16x8, avm_smooth_v_predictor_16x8_c, avm_smooth_v_predictor_16x8_neon);
+    SET_NEON(avm_smooth_v_predictor_16x32, avm_smooth_v_predictor_16x32_c, avm_smooth_v_predictor_16x32_neon);
+    SET_NEON(avm_smooth_v_predictor_32x16, avm_smooth_v_predictor_32x16_c, avm_smooth_v_predictor_32x16_neon);
+    SET_NEON(avm_smooth_v_predictor_32x64, avm_smooth_v_predictor_32x64_c, avm_smooth_v_predictor_32x64_neon);
+    SET_NEON(avm_smooth_v_predictor_64x32, avm_smooth_v_predictor_64x32_c, avm_smooth_v_predictor_64x32_neon);
+    SET_NEON(avm_smooth_v_predictor_4x16, avm_smooth_v_predictor_4x16_c, avm_smooth_v_predictor_4x16_neon);
+    SET_NEON(avm_smooth_v_predictor_16x4, avm_smooth_v_predictor_16x4_c, avm_smooth_v_predictor_16x4_neon);
+    SET_NEON(avm_smooth_v_predictor_8x32, avm_smooth_v_predictor_8x32_c, avm_smooth_v_predictor_8x32_neon);
+    SET_NEON(avm_smooth_v_predictor_32x8, avm_smooth_v_predictor_32x8_c, avm_smooth_v_predictor_32x8_neon);
+    SET_NEON(avm_smooth_v_predictor_16x64, avm_smooth_v_predictor_16x64_c, avm_smooth_v_predictor_16x64_neon);
+    SET_NEON(avm_smooth_v_predictor_64x16, avm_smooth_v_predictor_64x16_c, avm_smooth_v_predictor_64x16_neon);
+    SET_NEON(avm_smooth_v_predictor_4x32, avm_smooth_v_predictor_4x32_c, avm_smooth_v_predictor_4x32_neon);
+    SET_NEON(avm_smooth_v_predictor_32x4, avm_smooth_v_predictor_32x4_c, avm_smooth_v_predictor_32x4_neon);
+    SET_NEON(avm_smooth_v_predictor_8x64, avm_smooth_v_predictor_8x64_c, avm_smooth_v_predictor_8x64_neon);
+    SET_NEON(avm_smooth_v_predictor_64x8, avm_smooth_v_predictor_64x8_c, avm_smooth_v_predictor_64x8_neon);
+    SET_NEON(avm_smooth_v_predictor_4x64, avm_smooth_v_predictor_4x64_c, avm_smooth_v_predictor_4x64_neon);
+    SET_NEON(avm_smooth_v_predictor_64x4, avm_smooth_v_predictor_64x4_c, avm_smooth_v_predictor_64x4_neon);
+    SET_NEON(avm_smooth_h_predictor_4x4, avm_smooth_h_predictor_4x4_c, avm_smooth_h_predictor_4x4_neon);
+    SET_NEON(avm_smooth_h_predictor_8x8, avm_smooth_h_predictor_8x8_c, avm_smooth_h_predictor_8x8_neon);
+    SET_NEON(avm_smooth_h_predictor_16x16, avm_smooth_h_predictor_16x16_c, avm_smooth_h_predictor_16x16_neon);
+    SET_NEON(avm_smooth_h_predictor_32x32, avm_smooth_h_predictor_32x32_c, avm_smooth_h_predictor_32x32_neon);
+    SET_NEON(avm_smooth_h_predictor_64x64, avm_smooth_h_predictor_64x64_c, avm_smooth_h_predictor_64x64_neon);
+    SET_NEON(avm_smooth_h_predictor_4x8, avm_smooth_h_predictor_4x8_c, avm_smooth_h_predictor_4x8_neon);
+    SET_NEON(avm_smooth_h_predictor_8x4, avm_smooth_h_predictor_8x4_c, avm_smooth_h_predictor_8x4_neon);
+    SET_NEON(avm_smooth_h_predictor_8x16, avm_smooth_h_predictor_8x16_c, avm_smooth_h_predictor_8x16_neon);
+    SET_NEON(avm_smooth_h_predictor_16x8, avm_smooth_h_predictor_16x8_c, avm_smooth_h_predictor_16x8_neon);
+    SET_NEON(avm_smooth_h_predictor_16x32, avm_smooth_h_predictor_16x32_c, avm_smooth_h_predictor_16x32_neon);
+    SET_NEON(avm_smooth_h_predictor_32x16, avm_smooth_h_predictor_32x16_c, avm_smooth_h_predictor_32x16_neon);
+    SET_NEON(avm_smooth_h_predictor_32x64, avm_smooth_h_predictor_32x64_c, avm_smooth_h_predictor_32x64_neon);
+    SET_NEON(avm_smooth_h_predictor_64x32, avm_smooth_h_predictor_64x32_c, avm_smooth_h_predictor_64x32_neon);
+    SET_NEON(avm_smooth_h_predictor_4x16, avm_smooth_h_predictor_4x16_c, avm_smooth_h_predictor_4x16_neon);
+    SET_NEON(avm_smooth_h_predictor_16x4, avm_smooth_h_predictor_16x4_c, avm_smooth_h_predictor_16x4_neon);
+    SET_NEON(avm_smooth_h_predictor_8x32, avm_smooth_h_predictor_8x32_c, avm_smooth_h_predictor_8x32_neon);
+    SET_NEON(avm_smooth_h_predictor_32x8, avm_smooth_h_predictor_32x8_c, avm_smooth_h_predictor_32x8_neon);
+    SET_NEON(avm_smooth_h_predictor_16x64, avm_smooth_h_predictor_16x64_c, avm_smooth_h_predictor_16x64_neon);
+    SET_NEON(avm_smooth_h_predictor_64x16, avm_smooth_h_predictor_64x16_c, avm_smooth_h_predictor_64x16_neon);
+    SET_NEON(avm_smooth_h_predictor_4x32, avm_smooth_h_predictor_4x32_c, avm_smooth_h_predictor_4x32_neon);
+    SET_NEON(avm_smooth_h_predictor_32x4, avm_smooth_h_predictor_32x4_c, avm_smooth_h_predictor_32x4_neon);
+    SET_NEON(avm_smooth_h_predictor_8x64, avm_smooth_h_predictor_8x64_c, avm_smooth_h_predictor_8x64_neon);
+    SET_NEON(avm_smooth_h_predictor_64x8, avm_smooth_h_predictor_64x8_c, avm_smooth_h_predictor_64x8_neon);
+    SET_NEON(avm_smooth_h_predictor_4x64, avm_smooth_h_predictor_4x64_c, avm_smooth_h_predictor_4x64_neon);
+    SET_NEON(avm_smooth_h_predictor_64x4, avm_smooth_h_predictor_64x4_c, avm_smooth_h_predictor_64x4_neon);
     SET_ONLY_C(avm_dc_predictor_4x8, avm_dc_predictor_4x8_c);
     SET_ONLY_C(avm_dc_predictor_8x4, avm_dc_predictor_8x4_c);
     SET_ONLY_C(avm_dc_predictor_8x16, avm_dc_predictor_8x16_c);
@@ -2319,18 +2335,20 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_lossless_inv_idtx_add_lbd, av2_lossless_inv_idtx_add_lbd_c);
     SET_ONLY_C(inv_stxfm, inv_stxfm_c);
     SET_ONLY_C(inv_txfm, inv_txfm_c);
-    SET_ONLY_C(inv_txfm_lbd, inv_txfm_lbd_c);
+    SET_NEON(inv_txfm_lbd, inv_txfm_lbd_c, inv_txfm_lbd_neon);
     SET_ONLY_C(av2_wienerns_stats_batch, av2_wienerns_stats_batch_c);
     SET_ONLY_C(av2_wienerns_gather_features_1x16, av2_wienerns_gather_features_1x16_c);
     SET_ONLY_C(avm_highbd_8_mse16x16, avm_highbd_8_mse16x16_c);
-    SET_ONLY_C(av2_tx_cache_hash, av2_tx_cache_hash_c);
+    SET_ARM_CRC32(av2_tx_cache_hash, av2_tx_cache_hash_c, av2_tx_cache_hash_arm_crc32);
+    SET_NEON(ibp_dr_prediction_z1_lbd, ibp_dr_prediction_z1_lbd_c, ibp_dr_prediction_z1_lbd_neon);
+    SET_NEON(ibp_dr_prediction_z3_lbd, ibp_dr_prediction_z3_lbd_c, ibp_dr_prediction_z3_lbd_neon);
     SET_ONLY_C(av2_fwd_cross_chroma_tx_block, av2_fwd_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_inv_cross_chroma_tx_block, av2_inv_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_highbd_block_error, av2_highbd_block_error_c);
     SET_ONLY_C(av2_dip_matrix_multiplication, av2_dip_matrix_multiplication_c);
     SET_ONLY_C(resample_output, resample_output_c);
     SET_ONLY_C(resample_output_lbd, resample_output_lbd_c);
-    SET_ONLY_C(avm_highbd_quantize_b, avm_highbd_quantize_b_c);
+    SET_NEON(avm_highbd_quantize_b, avm_highbd_quantize_b_c, avm_highbd_quantize_b_neon);
     SET_ONLY_C(avm_sum_squares_2d_i16, avm_sum_squares_2d_i16_c);
     SET_ONLY_C(avm_sum_squares_i32, avm_sum_squares_i32_c);
     SET_ONLY_C(avm_sum_sse_2d_i16, avm_sum_sse_2d_i16_c);
@@ -3231,6 +3249,8 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_wienerns_gather_features_1x16, av2_wienerns_gather_features_1x16_c);
     SET_ONLY_C(avm_highbd_8_mse16x16, avm_highbd_8_mse16x16_c);
     SET_ONLY_C(av2_tx_cache_hash, av2_tx_cache_hash_c);
+    SET_ONLY_C(ibp_dr_prediction_z1_lbd, ibp_dr_prediction_z1_lbd_c);
+    SET_ONLY_C(ibp_dr_prediction_z3_lbd, ibp_dr_prediction_z3_lbd_c);
     SET_ONLY_C(av2_fwd_cross_chroma_tx_block, av2_fwd_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_inv_cross_chroma_tx_block, av2_inv_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_highbd_block_error, av2_highbd_block_error_c);
