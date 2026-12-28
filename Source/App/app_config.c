@@ -1122,7 +1122,7 @@ ConfigDescription config_entry_intra_refresh[] = {
     {PRED_STRUCT_TOKEN,
      "Set prediction structure, default is 2 [0: all intra (experimental), 1: low delay (experimental), 2: random "
      "access]"},
-    {RTC_TOKEN, "Real-time mode, not supported yet, default is 0 [0]"},
+    {RTC_TOKEN, "Experimental RTC mode: low delay, single pass, CBR, 8-bit 4:2:0, one view [0-1]"},
     {FORCE_KEY_FRAMES_TOKEN, "Force key frames at the comma separated specifiers. `#f` for frames, `#.#s` for seconds"},
     {STARTUP_MG_SIZE_TOKEN,
      "Specify another mini-gop configuration for the first mini-gop after the key-frame, CRF only, default "

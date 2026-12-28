@@ -332,7 +332,8 @@ svtav2 --num-views 2 -i left.y4m -i right.y4m --multiview-view-types left,right 
 configurations, described in the [encoder design](svt-av2-encoder-design.md#5-parallelism).
 0 picks a level from the number of cores. Up to 1080p (below 5.46 million luma
 samples per picture), levels 4 to 6 use the thread counts of level 3, except in
-the first pass of a 2-pass encode.
+the first pass of a 2-pass encode and in RTC mode, where levels 3, 4 and 5 give
+mode decision 4, 6 and 8 threads.
 
 VBR, CBR and capped CRF code one picture at a time, in decode order, so that
 their output does not depend on the number of threads.
