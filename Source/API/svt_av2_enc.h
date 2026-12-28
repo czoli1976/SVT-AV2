@@ -209,6 +209,8 @@ typedef struct SvtAv2EncConfiguration {
      * 0 is the highest quality regular mode but is the slowest,
      * SVT_AV2_MAX_SUPPORTED_PRESET is the fastest supported mode. Faster presets
      * are mapped to SVT_AV2_MAX_SUPPORTED_PRESET with a warning.
+     * The experimental real-time mode (rtc = 1) uses presets 7 to 13 instead. 13 is 12 with less work per picture and
+     * different filter and mode choices.
      *
      * Min value is -2.
      * Max value is SVT_AV2_MAX_SUPPORTED_PRESET (5).

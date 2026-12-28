@@ -146,8 +146,9 @@ SvtErrorType svt_aom_dlf_kernel_iter(void* context) {
         // search + apply below, then released.
         svt_aom_dlf_build_shadows(scs, pcs);
         svt_av2_dlf_search(pcs, context_ptr->dlf_xd);
-        context_ptr->pcs_wrapper       = enc_dec_results->pcs_wrapper;
-        const bool         threaded     = scs->lp > 1 && scs->cdef_process_init_count > 1;
+        context_ptr->pcs_wrapper = enc_dec_results->pcs_wrapper;
+        const bool threaded      = scs->static_config.rtc && pcs->enc_mode >= ENC_M13 && scs->lp > 1 &&
+            scs->cdef_process_init_count > 1;
         const SvtErrorType filter_error = svt_av2_dlf_frame(
             scs, pcs, context_ptr->dlf_xd, threaded ? run_dlf_pass : NULL, context_ptr);
         svt_aom_dlf_free_shadows(pcs);
