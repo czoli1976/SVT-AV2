@@ -567,21 +567,14 @@ static AVM_FORCE_INLINE int64x2_t rd_cost(int64x2_t prev_rdcost, int32x2_t rate,
     return vrsraq_n_s64(sum, rd_cost, AV2_PROB_COST_SHIFT);
 }
 
-static AVM_FORCE_INLINE void decide4(const tcq_node_t* prev, const uint32x4_t r[2], uint32x4_t rz, uint32x2_t re,
-                                     int64x2_t d01, int64x2_t d23, const int64x2_t distortion[4], int try_eob,
+// zero_wins: the zero level is known to beat the even one from all four states
+static AVM_FORCE_INLINE void decide4(const tcq_node_t* prev, int32x4_t rate0257, int32x4_t rate3164, uint32x4_t rz,
+                                     uint32x2_t re, int64x2_t d01, int64x2_t d23, const int64x2_t distortion[4],
+                                     int try_eob, const bool zero_wins,
                                      uint32x2_t v_rdm, int32x4_t levelId0415_zero, int32x4_t levelId0415_even,
-                                     int32x4_t levelId0415_odd, int32x4_t levelId04xx_eob, uint8x16_t rate0257_perm_tbl,
-                                     uint8x16_t rate3164_perm_tbl, uint8x16_t extract_rate_tbl,
+                                     int32x4_t levelId0415_odd, int32x4_t levelId04xx_eob, uint8x16_t extract_rate_tbl,
                                      tcq_node_t* decision0_ptr, tcq_node_t* decision4_ptr, uint8x16_t* levelId) {
-    const int32x4_t    rate_zero0123 = vreinterpretq_s32_u32(rz);
-    const uint8x16x2_t rate01234567  = {{vreinterpretq_u8_u32(r[0]), vreinterpretq_u8_u32(r[1])}};
-
-    // Permute rates to align with state transitions.
-    // Destination   0/6                 4/2                 1/7                 5/3
-    // Even          rate[0]/rate[8]     rate[2]/rate[10]    rate[5]/rate[13]    rate[7]/rate[15]
-    // Odd           rate[3]/rate[11]    rate[1]/rate[9]     rate[6]/rate[14]    rate[4]/rate[12]
-    const int32x4_t rate0257 = vreinterpretq_s32_u8(vqtbl2q_u8(rate01234567, rate0257_perm_tbl));
-    const int32x4_t rate3164 = vreinterpretq_s32_u8(vqtbl2q_u8(rate01234567, rate3164_perm_tbl));
+    const int32x4_t rate_zero0123 = vreinterpretq_s32_u32(rz);
 
     const uint64x2_t prev0 = vld1q_u64((const uint64_t*)&prev[0]);
     const uint64x2_t prev1 = vld1q_u64((const uint64_t*)&prev[1]);
@@ -607,21 +600,28 @@ static AVM_FORCE_INLINE void decide4(const tcq_node_t* prev, const uint32x4_t r[
     // Compiler removes add 0 in rd_cost().
     int64x2_t rd_cost_zero01 = rd_cost(prev_rdCost01, vget_low_s32(rate_zero0123), vdupq_n_s64(0), v_rdm);
     int64x2_t rd_cost_zero23 = rd_cost(prev_rdCost23, vget_high_s32(rate_zero0123), vdupq_n_s64(0), v_rdm);
-    int64x2_t rd_cost02      = rd_cost(prev_rdCost01, vget_low_s32(rate0257), distortion[0], v_rdm);
     int64x2_t rd_cost31      = rd_cost(prev_rdCost10, vget_low_s32(rate3164), distortion[2], v_rdm);
-    int64x2_t rd_cost57      = rd_cost(prev_rdCost23, vget_high_s32(rate0257), distortion[3], v_rdm);
     int64x2_t rd_cost64      = rd_cost(prev_rdCost32, vget_high_s32(rate3164), distortion[1], v_rdm);
 
-    // Compare rd costs (Zero vs Even).
-    uint64x2_t mask_use_zero04   = vcltq_s64(rd_cost_zero01, rd_cost02);
-    uint64x2_t mask_use_zero15   = vcltq_s64(rd_cost_zero23, rd_cost57);
-    uint32x4_t mask_use_zero0415 = vuzp1q_u32(vreinterpretq_u32_u64(mask_use_zero04),
-                                              vreinterpretq_u32_u64(mask_use_zero15));
+    int64x2_t decision_cost04      = rd_cost_zero01;
+    int64x2_t decision_cost15      = rd_cost_zero23;
+    int32x4_t decision_levelId0415 = levelId0415_zero;
+    int32x4_t decision_rate0415    = rate_zero0123;
+    if (!zero_wins) {
+        int64x2_t rd_cost02 = rd_cost(prev_rdCost01, vget_low_s32(rate0257), distortion[0], v_rdm);
+        int64x2_t rd_cost57 = rd_cost(prev_rdCost23, vget_high_s32(rate0257), distortion[3], v_rdm);
 
-    int64x2_t decision_cost04      = vbslq_s64(mask_use_zero04, rd_cost_zero01, rd_cost02);
-    int64x2_t decision_cost15      = vbslq_s64(mask_use_zero15, rd_cost_zero23, rd_cost57);
-    int32x4_t decision_levelId0415 = vbslq_s32(mask_use_zero0415, levelId0415_zero, levelId0415_even);
-    int32x4_t decision_rate0415    = vbslq_s32(mask_use_zero0415, rate_zero0123, rate0257);
+        // Compare rd costs (Zero vs Even).
+        uint64x2_t mask_use_zero04   = vcltq_s64(rd_cost_zero01, rd_cost02);
+        uint64x2_t mask_use_zero15   = vcltq_s64(rd_cost_zero23, rd_cost57);
+        uint32x4_t mask_use_zero0415 = vuzp1q_u32(vreinterpretq_u32_u64(mask_use_zero04),
+                                                  vreinterpretq_u32_u64(mask_use_zero15));
+
+        decision_cost04      = vbslq_s64(mask_use_zero04, rd_cost_zero01, rd_cost02);
+        decision_cost15      = vbslq_s64(mask_use_zero15, rd_cost_zero23, rd_cost57);
+        decision_levelId0415 = vbslq_s32(mask_use_zero0415, levelId0415_zero, levelId0415_even);
+        decision_rate0415    = vbslq_s32(mask_use_zero0415, rate_zero0123, rate0257);
+    }
 
     // Compare rd costs (Even/Zero vs Odd).
     uint64x2_t mask_use_odd04   = vcltq_s64(rd_cost31, decision_cost04);
@@ -702,6 +702,22 @@ static AVM_FORCE_INLINE void decide_update(const tcq_node_t* prev, const uint32x
     // Ensure rate lookups generate TBL instructions.
     __asm__("" : "+w"(rate0257_perm_tbl), "+w"(rate3164_perm_tbl));
 
+    // Permute rates to align with state transitions.
+    // Destination   0/6                 4/2                 1/7                 5/3
+    // Even          rate[0]/rate[8]     rate[2]/rate[10]    rate[5]/rate[13]    rate[7]/rate[15]
+    // Odd           rate[3]/rate[11]    rate[1]/rate[9]     rate[6]/rate[14]    rate[4]/rate[12]
+    const uint8x16x2_t rates0  = {{vreinterpretq_u8_u32(r[0]), vreinterpretq_u8_u32(r[1])}};
+    const uint8x16x2_t rates1  = {{vreinterpretq_u8_u32(r[2]), vreinterpretq_u8_u32(r[3])}};
+    const uint32x4_t   r_even0 = vreinterpretq_u32_u8(vqtbl2q_u8(rates0, rate0257_perm_tbl));
+    const uint32x4_t   r_odd0  = vreinterpretq_u32_u8(vqtbl2q_u8(rates0, rate3164_perm_tbl));
+    const uint32x4_t   r_even1 = vreinterpretq_u32_u8(vqtbl2q_u8(rates1, rate0257_perm_tbl));
+    const uint32x4_t   r_odd1  = vreinterpretq_u32_u8(vqtbl2q_u8(rates1, rate3164_perm_tbl));
+
+    // An even level that adds distortion and rate to zero loses to it. That is common for small coefficients
+    const uint32x4_t more_rate = vandq_u32(vcgeq_u32(r_even0, rz0), vcgeq_u32(r_even1, rz1));
+    const uint32x4_t more_dist = vreinterpretq_u32_u64(vcgtzq_s64(vextq_s64(d23, d01, 1)));
+    const bool       zero_wins = vminvq_u32(vandq_u32(more_rate, more_dist)) != 0;
+
     // Pack absLevel and prevId together.
     // | absLevel: 24 | prevId: 8 |
     const int32x4_t previd0415_even  = {0, 1, 2, 3}; // PrevId if even wins.
@@ -713,49 +729,95 @@ static AVM_FORCE_INLINE void decide_update(const tcq_node_t* prev, const uint32x
     const int32x4_t previd_step      = vdupq_n_s32(4 << 24);
     uint8x16x2_t    levelId;
 
-    decide4(prev,
-            r,
-            rz0,
-            re,
-            d01,
-            d23,
-            distortion,
-            try_eob,
-            v_rdm,
-            levelId0415_zero,
-            levelId0415_even,
-            levelId0415_odd,
-            levelId04xx_eob,
-            rate0257_perm_tbl,
-            rate3164_perm_tbl,
-            extract_rate_tbl,
-            decision,
-            decision + 4,
-            &levelId.val[0]);
+    if (zero_wins) {
+        decide4(prev,
+                vreinterpretq_s32_u32(r_even0),
+                vreinterpretq_s32_u32(r_odd0),
+                rz0,
+                re,
+                d01,
+                d23,
+                distortion,
+                try_eob,
+                true,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision,
+                decision + 4,
+                &levelId.val[0]);
 
-    levelId0415_zero = vaddq_s32(levelId0415_zero, previd_step);
-    levelId0415_even = vaddq_s32(levelId0415_even, previd_step);
-    levelId0415_odd  = vaddq_s32(levelId0415_odd, previd_step);
+        levelId0415_zero = vaddq_s32(levelId0415_zero, previd_step);
+        levelId0415_even = vaddq_s32(levelId0415_even, previd_step);
+        levelId0415_odd  = vaddq_s32(levelId0415_odd, previd_step);
 
-    decide4(prev + 4,
-            r + 2,
-            rz1,
-            re,
-            d01,
-            d23,
-            distortion,
-            0,
-            v_rdm,
-            levelId0415_zero,
-            levelId0415_even,
-            levelId0415_odd,
-            levelId04xx_eob,
-            rate0257_perm_tbl,
-            rate3164_perm_tbl,
-            extract_rate_tbl,
-            decision + 6,
-            decision + 2,
-            &levelId.val[1]);
+        decide4(prev + 4,
+                vreinterpretq_s32_u32(r_even1),
+                vreinterpretq_s32_u32(r_odd1),
+                rz1,
+                re,
+                d01,
+                d23,
+                distortion,
+                0,
+                true,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision + 6,
+                decision + 2,
+                &levelId.val[1]);
+    } else {
+        decide4(prev,
+                vreinterpretq_s32_u32(r_even0),
+                vreinterpretq_s32_u32(r_odd0),
+                rz0,
+                re,
+                d01,
+                d23,
+                distortion,
+                try_eob,
+                false,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision,
+                decision + 4,
+                &levelId.val[0]);
+
+        levelId0415_zero = vaddq_s32(levelId0415_zero, previd_step);
+        levelId0415_even = vaddq_s32(levelId0415_even, previd_step);
+        levelId0415_odd  = vaddq_s32(levelId0415_odd, previd_step);
+
+        decide4(prev + 4,
+                vreinterpretq_s32_u32(r_even1),
+                vreinterpretq_s32_u32(r_odd1),
+                rz1,
+                re,
+                d01,
+                d23,
+                distortion,
+                0,
+                false,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision + 6,
+                decision + 2,
+                &levelId.val[1]);
+    }
 
     // State update from packed decisions, in state order 0..7.
     const uint8x16_t extract_level_tbl = vld1q_u8(kExtractLevel);
