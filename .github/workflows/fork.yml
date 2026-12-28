@@ -15,7 +15,7 @@ on:
 
 jobs:
   tests:
-    name: Tests (${{ matrix.name }}, ${{ matrix.type }})
+    name: Tests (${{ matrix.name }}, ${{ matrix.type }}${{ matrix.type == 'Debug' && format(' {0}/{1}', matrix.shard, matrix.name == 'x86-64 Linux' && 6 || 3) || '' }})
     runs-on: ${{ matrix.name == 'x86-64 Linux' && 'ubuntu-24.04' || matrix.name == 'Arm Linux' && 'ubuntu-24.04-arm' || 'macos-15' }}
     timeout-minutes: 340
     strategy:
@@ -24,8 +24,18 @@ jobs:
         # GitHub has few free macOS machines: only for master
         name: ${{ fromJSON(github.event_name == 'pull_request' && '["x86-64 Linux", "Arm Linux"]' || '["x86-64 Linux", "Arm Linux", "Arm macOS"]') }}
         type: [Release, Debug]
+        # The Debug unit tests take hours on one machine: 6 share them on x86-64, 3 on Arm
+        shard: [1, 2, 3, 4, 5, 6]
         exclude:
           - { name: Arm macOS, type: Debug }
+          - { type: Release, shard: 2 }
+          - { type: Release, shard: 3 }
+          - { type: Release, shard: 4 }
+          - { type: Release, shard: 5 }
+          - { type: Release, shard: 6 }
+          - { name: Arm Linux, shard: 4 }
+          - { name: Arm Linux, shard: 5 }
+          - { name: Arm Linux, shard: 6 }
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -44,13 +54,15 @@ jobs:
           echo "${{ matrix.name }}, ${{ matrix.type }}: $(grep -c 'warning:' build.log || true) warnings" >> "$GITHUB_STEP_SUMMARY"
         shell: bash
       - name: Single-thread tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         run: python3 .github/fork/run_tests.py out/SvtAv2SingleThreadTests .github/fork/known-failures.txt
       - name: API tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         run: python3 .github/fork/run_tests.py out/SvtAv2ApiTests .github/fork/known-failures.txt
       - name: Unit tests
         if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.type == 'Debug' && format('{0}/{1}', matrix.shard, matrix.name == 'x86-64 Linux' && 6 || 3) || '1/1' }}
         run: python3 .github/fork/run_tests.py out/SvtAv2UnitTests .github/fork/known-failures.txt
 
   streams:
