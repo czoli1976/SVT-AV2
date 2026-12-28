@@ -776,6 +776,14 @@ typedef struct AvmTxbCtxData {
     uint8_t* v;
 } AvmTxbCtxData;
 
+// The last result of av2_choose_best_mvref() for a reference, for the MV lists of the current block
+typedef struct DrlChoice {
+    uint64_t mv;
+    uint8_t  precision;
+    uint8_t  drl_idx;
+    uint8_t  valid;
+} DrlChoice;
+
 // reuse_mode_cache: number of NONE-search winners kept per block, lowest cost first (avm NUMBER_OF_CACHED_MODES)
 #define MD_NUM_CACHED_MODES 2
 
@@ -1148,6 +1156,7 @@ typedef struct ModeDecisionContext {
     uint8_t            skip_intra;
     PictureBufferDesc* temp_residual;
     PictureBufferDesc* temp_recon_ptr;
+    DrlChoice drl_choice[INTER_REFS_PER_FRAME];
     // Array for all nearest/near MVs for a block for single ref case
     Mv mvp_array[INTER_REFS_PER_FRAME][MAX_REF_MV_STACK_SIZE];
     // Count of all nearest/near MVs for a block for single ref case
