@@ -611,6 +611,31 @@ static void build_luma_pred_lbd(ModeDecisionContext* ctx, AV2_COMMON* cm, MACROB
 
     uint8_t top_neigh_lbd[64 * 2 + 1];
     uint8_t left_neigh_lbd[64 * 2 + 1];
+    if (!ctx->intra_edge_cache.valid) {
+        copy_recon_neighbors_lbd(ctx,
+                                 AVM_PLANE_Y,
+                                 ctx->blk_org_x,
+                                 ctx->blk_org_y,
+                                 block_size_wide[plane_bsize],
+                                 block_size_high[plane_bsize],
+                                 top_neigh_lbd,
+                                 left_neigh_lbd);
+    }
+    if (av2_predict_intra_luma_cached_lbd(cm,
+                                          xd,
+                                          tx_size,
+                                          mbmi->mode,
+                                          mbmi->angle_delta[PLANE_TYPE_Y] * ANGLE_STEP,
+                                          top_neigh_lbd,
+                                          left_neigh_lbd,
+                                          cand_bf->pred->buffer[AVM_PLANE_Y],
+                                          cand_bf->pred->stride[AVM_PLANE_Y],
+                                          &ctx->intra_edge_cache)) {
+        const int txb                                 = get_tx_partition_idx(xd->mi[0], AVM_PLANE_Y);
+        cand_bf->cand->mbmi.is_wide_angle[0][txb]     = xd->mi[0]->is_wide_angle[0][txb];
+        cand_bf->cand->mbmi.mapped_intra_mode[0][txb] = xd->mi[0]->mapped_intra_mode[0][txb];
+        return;
+    }
     // MRL reads the staged MRL window, the other modes the neighbour arrays (ref == NULL)
     const uint8_t* ref        = NULL;
     int            ref_stride = 1;

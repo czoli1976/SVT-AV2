@@ -735,6 +735,7 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
     ctx->mrl_recon_staged   = false;
     ctx->mrl_nbr_staged_hbd = -1;
     ctx->mrl_nbr_staged_lbd = false;
+    ctx->intra_edge_cache.valid = false;
     {
         const uint32_t mrl_w      = MRL_NBR_LUMA_DIM;
         const uint32_t mrl_h      = MRL_NBR_LUMA_DIM;
