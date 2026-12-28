@@ -83,6 +83,7 @@ set(arch_neutral_files
     ../third_party/aom_dsp/src/entdec.c)
 
 set(multi_arch_files
+    AvmEncKernelTest.cc
     AvmFwdTxfm2dTest.cc
     AvmHbdConvolve8Test.cc
     AvmHbdSadTest.cc

@@ -365,9 +365,9 @@ void svt_aom_bank_before_change(ModeDecisionContext* ctx) {
     assert(cur->filled || pool->cur_id == ctx->bank_id);
     if (!cur->filled) {
         const MACROBLOCKD* const xd = &ctx->av2x->e_mbd;
-        cur->ref_mv_bank            = xd->ref_mv_bank;
-        cur->warp_param_bank        = xd->warp_param_bank;
-        cur->filled                 = true;
+        av2_copy_ref_mv_bank(&cur->ref_mv_bank, &xd->ref_mv_bank);
+        av2_copy_warp_param_bank(&cur->warp_param_bank, &xd->warp_param_bank);
+        cur->filled = true;
     }
     pool->cur = NULL;
 }
@@ -376,8 +376,8 @@ void svt_aom_bank_restore(ModeDecisionContext* ctx, BankSave* save, uint64_t ban
     svt_aom_bank_before_change(ctx);
     assert(save && save->filled);
     MACROBLOCKD* const xd  = &ctx->av2x->e_mbd;
-    xd->ref_mv_bank        = save->ref_mv_bank;
-    xd->warp_param_bank    = save->warp_param_bank;
+    av2_copy_ref_mv_bank(&xd->ref_mv_bank, &save->ref_mv_bank);
+    av2_copy_warp_param_bank(&xd->warp_param_bank, &save->warp_param_bank);
     ctx->bank_id           = bank_id;
     ctx->bank_saves.cur    = save;
     ctx->bank_saves.cur_id = bank_id;

@@ -554,6 +554,24 @@ void av2_dropout_qcoeff(MACROBLOCK* mb, int plane, int block, TX_SIZE tx_size, T
         return;
     }
 
+    // Coefficients are only dropped after `dropout_num_before` continuous zeros: look for such a run first, testing one
+    // position per possible run and walking back from the zeros found.
+    const int16_t* const scan    = scan_order->scan;
+    const int            old_eob = p->eobs[block];
+    int                  run_end = dropout_num_before - 1;
+    for (int start = 0; run_end < old_eob; run_end = start + dropout_num_before - 1) {
+        int pos = run_end;
+        while (pos >= start && qcoeff[scan[pos]] == 0) {
+            pos--;
+        }
+        if (pos < start) {
+            break;
+        }
+        start = pos + 1;
+    }
+    // Without such a run nothing changes: skip the loop below.
+    const bool no_run = run_end >= old_eob && qcoeff[scan[old_eob - 1]] != 0;
+
     int count_zeros_before = 0;
     int count_zeros_after  = 0;
     int count_nonzeros     = 0;
@@ -561,9 +579,9 @@ void av2_dropout_qcoeff(MACROBLOCK* mb, int plane, int block, TX_SIZE tx_size, T
     // continuous zeros. If equals to `-1`, it means number of leading zeros
     // hasn't reach `dropout_num_before`.
     int idx = -1;
-    int eob = 0; // New end of block.
+    int eob = no_run ? old_eob : 0; // New end of block.
 
-    for (int i = 0; i < p->eobs[block]; ++i) {
+    for (int i = no_run ? old_eob : 0; i < p->eobs[block]; ++i) {
         const int scan_idx = scan_order->scan[i];
         if (qcoeff[scan_idx] > DROPOUT_COEFF_MAX) { // Keep large coefficients.
             count_zeros_before = 0;
@@ -699,7 +717,12 @@ void av2_xform(MACROBLOCK* x, int plane, int block, int blk_row, int blk_col, BL
         // temp_coeff is the input of the secondary transform: of this call, or of the next calls of the search loop
         // (reuse != 0), which always starts with its own primary-only call. A primary-only call outside the search
         // loop has no reader.
-        if (plane == 0 && (reuse != 0 || txfm_param->sec_tx_type != 0)) {
+        // The search loop tries the secondary transforms after DCT_DCT and ADST_ADST only (skip_stx in search_tx_type()).
+        const bool stx_follows = reuse != 0 && x->e_mbd.enable_ist &&
+            (txfm_param->primary_tx_type == DCT_DCT ||
+             (txfm_param->primary_tx_type == ADST_ADST && !txfm_param->is_inter)) &&
+            (!txfm_param->is_inter || (tr_width >= 16 && tr_height >= 16));
+        if (plane == 0 && (stx_follows || txfm_param->sec_tx_type != 0)) {
             memcpy(p->temp_coeff, coeff, tr_width * tr_height * sizeof(tran_low_t));
         }
     }

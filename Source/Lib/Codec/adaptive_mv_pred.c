@@ -530,9 +530,9 @@ void svt_aom_update_mi_map(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_
         if (ctx->bank_id != blk_ptr->initial_bank_id) {
             const BankSave* const save = blk_ptr->initial_bank;
             assert(save && save->filled);
-            xd->ref_mv_bank = save->ref_mv_bank;
+            av2_copy_ref_mv_bank(&xd->ref_mv_bank, &save->ref_mv_bank);
             if (warp_state) {
-                xd->warp_param_bank = save->warp_param_bank;
+                av2_copy_warp_param_bank(&xd->warp_param_bank, &save->warp_param_bank);
             }
         }
         svt_aom_new_bank_id(ctx);
