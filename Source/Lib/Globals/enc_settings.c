@@ -923,6 +923,10 @@ SvtErrorType svt_av2_verify_settings(SequenceControlSet* scs) {
             config->encoder_color_format != SVT_YUV420 || config->num_views != 1) {
             SVT_ERROR("RTC requires low delay, single pass, CBR, 8-bit 4:2:0 and one view\n");
             return_error = SVT_ErrorBadParameter;
+        } else if (config->intra_refresh_type == SVT_AV2_FWDKF_REFRESH) {
+            // Forward key frames force 5 temporal layers, which low-delay CBR does not support
+            SVT_ERROR("RTC does not support forward key frames\n");
+            return_error = SVT_ErrorBadParameter;
         } else {
             SVT_WARN("RTC mode is experimental in SVT-AV2\n");
         }

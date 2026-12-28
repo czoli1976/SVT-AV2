@@ -31,8 +31,9 @@ int main(int argc, char** argv) {
     if (line.find("W1280 H720") == std::string::npos)
         return 3;
     constexpr int w = 1280, h = 720, bytes = w * h * 3 / 2;
+    constexpr int inputs = 600;
     std::vector<std::vector<uint8_t>> frames;
-    while (std::getline(source, line)) {
+    while (frames.size() < inputs && std::getline(source, line)) {
         if (line.rfind("FRAME", 0) != 0)
             return 4;
         frames.emplace_back(bytes);
@@ -83,8 +84,11 @@ int main(int argc, char** argv) {
     const unsigned char header[32] = {
         'D', 'K', 'I', 'F', 0, 0, 32, 0, 'A', 'V', '0', '2', 0, 5, 208, 2,
         30,  0,   0,   0,   1, 0, 0,  0, 88,  2,   0,   0,   0, 0, 0,   0};
-    std::fwrite(header, 1, 32, ivf);
-    std::fprintf(csv, "frame,key,bytes,qp,luma_sse,elapsed_ms\n");
+    // Kept apart from failed: the encoder is still drained when a file cannot
+    // be written
+    bool output_ok = std::fwrite(header, 1, 32, ivf) == 32;
+    output_ok &=
+        std::fprintf(csv, "frame,key,bytes,qp,luma_sse,elapsed_ms\n") > 0;
     std::atomic<int> received{0};
     std::atomic<bool> failed{false};
     auto start = std::chrono::steady_clock::now();
@@ -105,20 +109,22 @@ int main(int argc, char** argv) {
                 auto ms = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - start)
                               .count();
-                std::fprintf(csv,
-                             "%lld,%d,%u,%d,%llu,%.3f\n",
-                             (long long)packet->pts,
-                             packet->pic_type == SVT_AV2_KEY_PICTURE,
-                             packet->n_filled_len,
-                             packet->qp,
-                             (unsigned long long)packet->luma_sse,
-                             ms);
-                std::fflush(csv);
+                output_ok &=
+                    std::fprintf(csv,
+                                 "%lld,%d,%u,%d,%llu,%.3f\n",
+                                 (long long)packet->pts,
+                                 packet->pic_type == SVT_AV2_KEY_PICTURE,
+                                 packet->n_filled_len,
+                                 packet->qp,
+                                 (unsigned long long)packet->luma_sse,
+                                 ms) > 0;
+                output_ok &= std::fflush(csv) == 0;
                 uint32_t size = packet->n_filled_len;
                 uint64_t pts = packet->pts;
-                std::fwrite(&size, 4, 1, ivf);
-                std::fwrite(&pts, 8, 1, ivf);
-                std::fwrite(packet->p_buffer, 1, size, ivf);
+                output_ok &= std::fwrite(&size, 4, 1, ivf) == 1;
+                output_ok &= std::fwrite(&pts, 8, 1, ivf) == 1;
+                output_ok &=
+                    std::fwrite(packet->p_buffer, 1, size, ivf) == size;
                 ++received;
             }
             svt_av2_enc_release_out_buffer(&packet);
@@ -126,7 +132,7 @@ int main(int argc, char** argv) {
                 break;
         }
     });
-    for (int i = 0; i < 600 && !failed; i++) {
+    for (int i = 0; i < inputs && !failed; i++) {
         while (i - received >= 3 && !failed)
             std::this_thread::sleep_for(std::chrono::microseconds(500));
         auto f = frames[i % frames.size()];
@@ -173,7 +179,7 @@ int main(int argc, char** argv) {
     reader.join();
     svt_av2_enc_deinit(encoder);
     svt_av2_enc_deinit_handle(encoder);
-    std::fclose(csv);
-    std::fclose(ivf);
-    return failed || received != 600 ? 10 : 0;
+    output_ok &= std::fclose(csv) == 0;
+    output_ok &= std::fclose(ivf) == 0;
+    return failed || !output_ok || received != inputs ? 10 : 0;
 }
