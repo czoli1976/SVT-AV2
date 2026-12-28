@@ -18,6 +18,7 @@
  ******************************************************************************/
 
 #include <stdint.h>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -62,26 +63,29 @@ class Encoder {
 
     // One packet per picture. eos_private is sent with the end of stream.
     void encode(std::vector<std::vector<uint8_t>> *packets,
-                SvtPrivDataNode *eos_private = nullptr) {
+                SvtPrivDataNode *eos_private = nullptr,
+                uint32_t frames = kFrames) {
+        const uint32_t width = config.source_width;
+        const uint32_t height = config.source_height;
         ASSERT_EQ(SVT_ErrorNone, set_parameter());
         ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_init(handle_));
         initialized_ = true;
-        std::vector<uint8_t> luma(kWidth * kHeight);
-        std::vector<uint8_t> chroma(kWidth * kHeight / 4, 128);
+        std::vector<uint8_t> luma(width * height);
+        std::vector<uint8_t> chroma(width * height / 4, 128);
         SvtIOFormat frame{};
         frame.luma = luma.data();
         frame.cb = frame.cr = chroma.data();
-        frame.y_stride = kWidth;
-        frame.cb_stride = frame.cr_stride = kWidth / 2;
-        for (uint32_t n = 0; n < kFrames; ++n) {
-            for (uint32_t y = 0; y < kHeight; ++y)
-                for (uint32_t x = 0; x < kWidth; ++x)
-                    luma[y * kWidth + x] =
+        frame.y_stride = width;
+        frame.cb_stride = frame.cr_stride = width / 2;
+        for (uint32_t n = 0; n < frames; ++n) {
+            for (uint32_t y = 0; y < height; ++y)
+                for (uint32_t x = 0; x < width; ++x)
+                    luma[y * width + x] =
                         (uint8_t)(((x + 2 * n) ^ (y + n)) & 0x3f) + 90;
             SvtBufferHeaderType input{};
             input.size = sizeof(input);
             input.p_buffer = reinterpret_cast<uint8_t *>(&frame);
-            input.n_filled_len = kWidth * kHeight * 3 / 2;
+            input.n_filled_len = width * height * 3 / 2;
             input.pts = n;
             input.pic_type = SVT_AV2_INVALID_PICTURE;
             ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle_, &input));
@@ -134,11 +138,17 @@ TEST_P(RtcPresetTest, OnePacketPerPicture) {
 
 INSTANTIATE_TEST_SUITE_P(Rtc, RtcPresetTest, ::testing::Range(7, 13));
 
-TEST(RtcThreadsTest, SameOutputAtEveryLevelOfParallelism) {
+// Columns and rows of tiles, log2
+class RtcThreadsTest
+    : public ::testing::TestWithParam<std::pair<int32_t, int32_t>> {};
+
+TEST_P(RtcThreadsTest, SameOutputAtEveryLevelOfParallelism) {
     std::vector<std::vector<uint8_t>> expected;
     for (uint32_t lp = 2; lp <= 6; ++lp) {
         Encoder encoder;
         ASSERT_NO_FATAL_FAILURE(encoder.create(12));
+        encoder.config.tile_columns = GetParam().first;
+        encoder.config.tile_rows = GetParam().second;
         encoder.config.level_of_parallelism = lp;
         std::vector<std::vector<uint8_t>> packets;
         ASSERT_NO_FATAL_FAILURE(encoder.encode(&packets));
@@ -147,6 +157,24 @@ TEST(RtcThreadsTest, SameOutputAtEveryLevelOfParallelism) {
         else
             EXPECT_TRUE(expected == packets) << "level of parallelism " << lp;
     }
+}
+
+INSTANTIATE_TEST_SUITE_P(Tiles, RtcThreadsTest,
+                         ::testing::Values(std::make_pair(0, 0),
+                                           std::make_pair(1, 0),
+                                           std::make_pair(0, 1),
+                                           std::make_pair(1, 1)));
+
+// More rows of superblocks in a tile than the scheduler has bits
+TEST(RtcTilesTest, MoreThan64SuperblockRows) {
+    Encoder encoder;
+    ASSERT_NO_FATAL_FAILURE(encoder.create(12));
+    encoder.config.source_width = 256;
+    encoder.config.source_height = 68 * 64;
+    encoder.config.tile_columns = 1;
+    std::vector<std::vector<uint8_t>> packets;
+    ASSERT_NO_FATAL_FAILURE(encoder.encode(&packets, nullptr, 3));
+    EXPECT_EQ(3u, packets.size());
 }
 
 TEST(RtcSettingsTest, HierarchicalLevelsCanBeSetAgain) {
