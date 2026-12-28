@@ -420,7 +420,10 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
             svt_aom_enc_dec_segments_init(
                 ppcs->child_pcs->enc_dec_segment_ctrl[tile_group_idx],
                 !one_group && tg_info_ptr->tile_group_height_in_sb == 1 ? 1 : enc_dec_seg_col_cnt,
-                !one_group && tg_info_ptr->tile_group_width_in_sb == 1 ? 1 : enc_dec_seg_row_cnt,
+                one_group ? enc_dec_seg_row_cnt
+                    : tg_info_ptr->tile_group_width_in_sb == 1
+                    ? 1
+                    : AOMMIN(enc_dec_seg_row_cnt, TILE_GROUP_MAX_SEGMENT_ROWS),
                 tg_info_ptr->tile_group_width_in_sb,
                 tg_info_ptr->tile_group_height_in_sb);
             // Enable tile parallelism in Entropy Coding stage
