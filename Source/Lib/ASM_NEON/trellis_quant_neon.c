@@ -979,10 +979,13 @@ void av2_trellis_loop_diagonal_st8_neon(const struct tcq_param_t* p, int scan_hi
 // Whole search with compact storage. Nearly all coefficients are small, their candidate levels are 0, 1 and 2: they have
 // a path with 32-bit costs relative to a common base. The others take the general decision above.
 
-// Magnitude and sign limits that keep the relative costs within 32 bits over a diagonal of up to 32 coefficients, that
-// starts with costs from 0 to SEARCH_COST_CAP
-#define SEARCH_MAX_RDMULT (1 << 18) // a rate of a level is below 1 << 14
+// Limits that keep the relative costs within 32 bits for SEARCH_REBASE coefficients, after costs of 0 to SEARCH_COST_CAP.
+// A rate of a level is below 1 << 14, so that a coefficient adds less than 1 << 26 to a cost
+#define SEARCH_MAX_RDMULT (1 << 21)
 #define SEARCH_MAX_DIST (1 << 26)
+#define SEARCH_REBASE 8
+// Below this one the product with a rate has 32 bits
+#define SEARCH_SMALL_RDMULT (1 << 18)
 // Stands for a state that no path reached yet
 #define SEARCH_COST_CAP (1 << 29)
 
@@ -1153,7 +1156,7 @@ static AVM_FORCE_INLINE bool init_small_coeffs(SmallCoeffs* s, const tcq_param_t
 // level (1): "pair" i is that next state, 0, 4, 1, 5, 6, 2, 7 and 3 for i = 0 to 7
 static AVM_FORCE_INLINE void search_small_coeff(SearchState* s, const SmallCoeffs* small, int32_t abs_coeff,
                                                 const SmallRates* rates, const uint8_t* ctx, const uint16_t* eob_cost,
-                                                uint32_t eob_rate, int try_eob, uint32x4_t v_rdm, uint8_t* lev_new, int8_t* prev_st, uint16_t* level,
+                                                uint32_t eob_rate, int try_eob, uint32x4_t v_rdm, const bool large_rdm, uint8_t* lev_new, int8_t* prev_st, uint16_t* level,
                                                 int8_t* prev) {
     // Distortion added to the one of zero
     const int32x4_t dist = vshlq_s32(vmulq_s32(small->dq, vsubq_s32(small->dq, vdupq_n_s32(2 * abs_coeff))),
@@ -1174,9 +1177,14 @@ static AVM_FORCE_INLINE void search_small_coeff(SearchState* s, const SmallCoeff
     const int32x4_t  ro0 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(ro)));
     const int32x4_t  ro1 = vreinterpretq_s32_u32(vmovl_high_u16(ro));
 
-#define ADD_RATE(cost, rate)                                                                                         \
-    vreinterpretq_s32_u32(vrsraq_n_u32(                                                                              \
-        vreinterpretq_u32_s32(cost), vmulq_u32(vreinterpretq_u32_s32(rate), v_rdm), AV2_PROB_COST_SHIFT))
+    // Rounded (rate * rdmult) >> AV2_PROB_COST_SHIFT. A large rdmult goes in two parts: the high one needs no rounding
+    const uint32x4_t rdm_lo = large_rdm ? vandq_u32(v_rdm, vdupq_n_u32((1 << AV2_PROB_COST_SHIFT) - 1)) : v_rdm;
+    const int32x4_t  rdm_hi = vreinterpretq_s32_u32(vshrq_n_u32(v_rdm, AV2_PROB_COST_SHIFT));
+#define ADD_RATE(cost, rate)                                                                    \
+    vreinterpretq_s32_u32(vrsraq_n_u32(                                                         \
+        vreinterpretq_u32_s32(large_rdm ? vmlaq_s32(cost, rate, rdm_hi) : (cost)),              \
+        vmulq_u32(vreinterpretq_u32_s32(rate), rdm_lo),                                         \
+        AV2_PROB_COST_SHIFT))
     int32x4_t       z0 = ADD_RATE(s->cost[0], rz0);
     int32x4_t       z1 = ADD_RATE(s->cost[1], rz1);
     const int32x4_t o0 = ADD_RATE(vaddq_s32(vrev64q_s32(s->cost[0]), dist_one), ro0);
@@ -1264,13 +1272,10 @@ static AVM_FORCE_INLINE void search_small_coeff(SearchState* s, const SmallCoeff
     vst1_u8(lev_new, vmovn_u16(lv));
 }
 
-int av2_trellis_search_st8_neon(const struct tcq_param_t* p, int first_scan_pos, struct tcq_ctx_t* tcq_ctx,
-                                struct tcq_node_t* trellis, tran_low_t* qcoeff, tran_low_t* dqcoeff, int* min_rate,
-                                int64_t* min_cost) {
-    SmallCoeffs small;
-    if (first_scan_pos == 0 || !init_small_coeffs(&small, p)) {
-        return av2_trellis_search_st8_c(p, first_scan_pos, tcq_ctx, trellis, qcoeff, dqcoeff, min_rate, min_cost);
-    }
+static AVM_FORCE_INLINE int trellis_search(const tcq_param_t* p, int first_scan_pos, tcq_ctx_t* tcq_ctx,
+                                           const tcq_node_t* trellis, tran_low_t* qcoeff, tran_low_t* dqcoeff,
+                                           int* min_rate, int64_t* min_cost, const SmallCoeffs small,
+                                           const bool large_rdm) {
     const int16_t*           scan           = p->scan;
     const uint16_t*          block_eob_rate = p->block_eob_rate;
     const LV_MAP_COEFF_COST* txb_costs      = p->txb_costs;
@@ -1325,6 +1330,9 @@ int av2_trellis_search_st8_neon(const struct tcq_param_t* p, int first_scan_pos,
         int8_t*           prev_st = tcq_ctx->prev_st[col];
         for (int scan_pos = scan_hi; scan_pos >= scan_lo; --scan_pos) {
             const int32_t abs_coeff = abs(*tcoeff);
+            if ((scan_hi - scan_pos) % SEARCH_REBASE == SEARCH_REBASE - 1) {
+                rebase_costs(&state);
+            }
             if (abs_coeff < small_end) {
                 const uint16_t* const eob_cost = eob_costs[get_lower_levels_ctx_eob(bwl, height, scan_pos)];
                 search_small_coeff(&state,
@@ -1336,6 +1344,7 @@ int av2_trellis_search_st8_neon(const struct tcq_param_t* p, int first_scan_pos,
                                    block_eob_rate[scan_pos],
                                    p->sharpness == 0,
                                    v_rdm,
+                                   large_rdm,
                                    lev_new,
                                    prev_st,
                                    level[scan_pos],
@@ -1390,4 +1399,16 @@ int av2_trellis_search_st8_neon(const struct tcq_param_t* p, int first_scan_pos,
         dqcoeff[scan[pos]] = 0;
     }
     return eob;
+}
+
+int av2_trellis_search_st8_neon(const struct tcq_param_t* p, int first_scan_pos, struct tcq_ctx_t* tcq_ctx,
+                                struct tcq_node_t* trellis, tran_low_t* qcoeff, tran_low_t* dqcoeff, int* min_rate,
+                                int64_t* min_cost) {
+    SmallCoeffs small;
+    if (first_scan_pos == 0 || !init_small_coeffs(&small, p)) {
+        return av2_trellis_search_st8_c(p, first_scan_pos, tcq_ctx, trellis, qcoeff, dqcoeff, min_rate, min_cost);
+    }
+    return p->rdmult < SEARCH_SMALL_RDMULT
+        ? trellis_search(p, first_scan_pos, tcq_ctx, trellis, qcoeff, dqcoeff, min_rate, min_cost, small, false)
+        : trellis_search(p, first_scan_pos, tcq_ctx, trellis, qcoeff, dqcoeff, min_rate, min_cost, small, true);
 }
