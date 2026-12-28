@@ -796,15 +796,31 @@ typedef struct MdModeCacheEntry {
     uint8_t  use_intrabc : 1;
 } MdModeCacheEntry;
 
+// Compound convolution outputs of the block, shared by the averaged predictions that use the same reference block
+#define COMP_CONV_CACHE_SIZE 8
+
+typedef struct CompConvCache {
+    struct {
+        int_mv  mv;
+        int8_t  ref;
+        uint8_t filter;
+    } key[COMP_CONV_CACHE_SIZE];
+    uint32_t cnt; // outputs of the block so far, the oldest ones are replaced
+    DECLARE_ALIGNED(16, uint16_t, buf[COMP_CONV_CACHE_SIZE][64 * 64]);
+} CompConvCache;
+
 static INLINE int md_mode_cache_step(int side_mi) {
     return side_mi <= 2 ? 1 : side_mi <= 8 ? side_mi / 4 : side_mi / 2;
 }
 
 // MDS0 distortion of a single-reference translation in PD_PASS_0, reused by PD_PASS_1 for the same prediction
-#define MDS0_DIST_CACHE_SIZE 256
+// (also of the average of two translations)
+#define MDS0_DIST_CACHE_LOG2 10
+#define MDS0_DIST_CACHE_SIZE (1 << MDS0_DIST_CACHE_LOG2)
 
 typedef struct Mds0DistCacheEntry {
     uint64_t mv;
+    uint64_t mv1;
     uint32_t sb_id;
     uint32_t dist;
     uint16_t blk_org_x;
@@ -1162,6 +1178,8 @@ typedef struct ModeDecisionContext {
     // Predictions of the interpolation filter search (3 planes of the SB size, 8-bit encodes store 8-bit samples)
     uint8_t* ifs_pred;
     uint16_t ifs_pred_stride;
+    // Compound convolution outputs of the current block
+    CompConvCache* comp_conv_cache;
     // Start/end position for MD sparse search
     int16_t  sprs_lev0_start_x;
     int16_t  sprs_lev0_end_x;

@@ -2384,3 +2384,48 @@ void svt_av2_jnt_convolve_y_neon(const uint8_t* src, int32_t src_stride, uint8_t
         }
     }
 }
+
+void svt_av2_average_pred_neon(uint8_t* dst, int dst_stride, const uint8_t* a, int a_stride, const uint8_t* b,
+                               int b_stride, int w, int h) {
+    do {
+        if (w == 4) {
+            uint32_t a4, b4;
+            memcpy(&a4, a, 4);
+            memcpy(&b4, b, 4);
+            const uint8x8_t avg = vrhadd_u8(vreinterpret_u8_u32(vdup_n_u32(a4)), vreinterpret_u8_u32(vdup_n_u32(b4)));
+            store_u8_4x1(dst, avg);
+        } else if (w == 8) {
+            vst1_u8(dst, vrhadd_u8(vld1_u8(a), vld1_u8(b)));
+        } else {
+            for (int x = 0; x < w; x += 16) {
+                vst1q_u8(dst + x, vrhaddq_u8(vld1q_u8(a + x), vld1q_u8(b + x)));
+            }
+        }
+        dst += dst_stride;
+        a += a_stride;
+        b += b_stride;
+    } while (--h);
+}
+
+void svt_av2_average_conv_neon(uint8_t* dst, int dst_stride, const uint16_t* a, const uint16_t* b, int w, int h) {
+    const int       offset_bits  = 8 + 2 * FILTER_BITS - ROUND0_BITS;
+    const int16x8_t round_offset = vdupq_n_s16((1 << (offset_bits - COMPOUND_ROUND1_BITS)) +
+                                               (1 << (offset_bits - COMPOUND_ROUND1_BITS - 1)));
+    do {
+        if (w == 4) {
+            uint8x8_t d;
+            compute_basic_avg_8x1(
+                vcombine_u16(vld1_u16(a), vdup_n_u16(0)), vcombine_u16(vld1_u16(b), vdup_n_u16(0)), round_offset, &d);
+            store_u8_4x1(dst, d);
+        } else {
+            for (int x = 0; x < w; x += 8) {
+                uint8x8_t d;
+                compute_basic_avg_8x1(vld1q_u16(a + x), vld1q_u16(b + x), round_offset, &d);
+                vst1_u8(dst + x, d);
+            }
+        }
+        dst += dst_stride;
+        a += w;
+        b += w;
+    } while (--h);
+}

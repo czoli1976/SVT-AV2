@@ -600,22 +600,29 @@ static uint64_t mds0_luma_dist(ModeDecisionContext* ctx, ModeDecisionCandidateBu
 // The MDS0 distortion of a prediction that PD_PASS_0 and PD_PASS_1 may share, NULL if they cannot. match tells whether
 // the entry holds it
 static Mds0DistCacheEntry* get_mds0_dist_entry(ModeDecisionContext* ctx, const MB_MODE_INFO* mbmi, bool* match) {
-    if (!is_inter_mode(mbmi->mode) || !is_plain_single_pred(&ctx->av2x->e_mbd, mbmi)) {
+    if (!is_inter_mode(mbmi->mode)) {
+        return NULL;
+    }
+    const bool average = has_second_ref(mbmi);
+    if (!(average ? is_plain_average_pred(ctx->pcs->ppcs->av2_cm, &ctx->av2x->e_mbd, mbmi)
+                  : is_plain_single_pred(&ctx->av2x->e_mbd, mbmi))) {
         return NULL;
     }
     const Mds0DistCacheEntry key = {.mv        = (uint64_t)mbmi->mv[0].as_int,
+                                    .mv1       = average ? (uint64_t)mbmi->mv[1].as_int : 0,
                                     .sb_id     = ctx->mds0_dist_cache_sb_id,
                                     .blk_org_x = (uint16_t)ctx->blk_org_x,
                                     .blk_org_y = (uint16_t)ctx->blk_org_y,
                                     .bsize     = ctx->blk_geom->bsize,
-                                    .ref       = mbmi->ref_frame[0],
+                                    .ref       = mbmi->ref_frame[0] + (average ? 8 * (mbmi->ref_frame[1] + 1) : 0),
                                     .filter    = mbmi->interp_fltr,
                                     .hbd       = ctx->hbd_md};
-    const uint32_t           pos = ((ctx->blk_org_x >> 2) & 15) | (((ctx->blk_org_y >> 2) & 15) << 4);
-    const uint32_t           mv  = (uint32_t)(key.mv ^ (key.mv >> 27));
+    // one entry per position, size and hashed references and MVs
+    const uint64_t           mvs = key.mv * 0x9E3779B97F4A7C15ull + (key.mv1 + (uint64_t)key.ref) * 0xC2B2AE3D27D4EB4Full;
+    const uint64_t           pos = ((uint64_t)key.blk_org_x << 24) + ((uint64_t)key.blk_org_y << 8) + key.bsize;
     Mds0DistCacheEntry*      entry =
-        &ctx->mds0_dist_cache[(pos + key.bsize * 67 + key.ref * 131 + mv * 37) & (MDS0_DIST_CACHE_SIZE - 1)];
-    *match = entry->mv == key.mv && entry->sb_id == key.sb_id && entry->blk_org_x == key.blk_org_x &&
+        &ctx->mds0_dist_cache[((mvs ^ (mvs >> 32)) + pos) * 0x9E3779B97F4A7C15ull >> (64 - MDS0_DIST_CACHE_LOG2)];
+    *match = entry->mv == key.mv && entry->mv1 == key.mv1 && entry->sb_id == key.sb_id && entry->blk_org_x == key.blk_org_x &&
         entry->blk_org_y == key.blk_org_y && entry->bsize == key.bsize && entry->ref == key.ref &&
         entry->filter == key.filter && entry->hbd == key.hbd;
     if (ctx->pd_pass == PD_PASS_0) {
@@ -642,7 +649,7 @@ static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlS
     if (reuse_dist) {
         copy_cand_to_xd(cand_bf, &ctx->av2x->e_mbd);
         cand_bf->luma_pred_skipped = true;
-    } else {
+    } else if (!dist_entry || ctx->hbd_md || ctx->mds_do_chroma || !svt_av2_plain_luma_pred(pcs, ctx, cand_bf)) {
         product_prediction_fun_table[is_inter_mode(cand->mbmi.mode) ||
                                      is_intrabc_block(&cand->mbmi, ctx->av2x->e_mbd.tree_type)](
             ctx->hbd_md, ctx, pcs, cand_bf);
@@ -3134,6 +3141,7 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
         ctx->mds0_best_cost_per_class[cand_class_it] = (uint64_t)~0;
     }
+    ctx->comp_conv_cache->cnt  = 0;
     ctx->mds0_best_cost        = (uint64_t)~0;
     ctx->mds0_best_intra_dist  = UINT64_MAX;
     ctx->mds0_best_inter_dist  = UINT64_MAX;
