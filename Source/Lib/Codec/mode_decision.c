@@ -451,6 +451,11 @@ int av2_choose_best_mvref(const AV2_COMMON* const cm, ModeDecisionContext* ctx, 
     const int_mv saved_mv[2] = {mbmi->mv[0], mbmi->mv[1]};
     for (int drli = 0; drli < max_drl; drli++) {
         mbmi->ref_mv_idx[ref_mv_idx_idx] = drli;
+        // The MV difference costs at least 0: an index that costs as much as the best entry cannot win
+        int rate = get_drl_cost(ctx, max_drl_bits, mbmi, &ctx->md_rate_est_ctx->mode_costs);
+        if (rate >= best_rate) {
+            continue;
+        }
         if (mbmi->pb_mv_precision >= MV_PRECISION_HALF_PEL && mbmi->pb_mv_precision < MV_PRECISION_ONE_EIGHTH_PEL) {
             for (int idx = 0; idx < 1 + has_second_ref(mbmi); idx++) {
                 const int_mv ref_mv = av2_get_ref_mv_from_stack(
@@ -459,7 +464,6 @@ int av2_choose_best_mvref(const AV2_COMMON* const cm, ModeDecisionContext* ctx, 
                 snap_mv_to_ref_mv_phase(&mbmi->mv[idx].as_mv, ref_mv.as_mv, mbmi->pb_mv_precision);
             }
         }
-        int rate = get_drl_cost(ctx, max_drl_bits, mbmi, &ctx->md_rate_est_ctx->mode_costs);
         rate += get_mv_diff_cost(cm, xd, mbmi, &ctx->md_rate_est_ctx->mv_costs);
 
         if (rate < best_rate) {
