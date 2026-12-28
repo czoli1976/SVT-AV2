@@ -852,35 +852,32 @@ static bool cost_dev_exceeds_th(uint64_t cost, uint64_t best_cost, int16_t th) {
     return ((cost - best_cost) * 100) > ((uint64_t)th * best_cost);
 }
 
-// returns true if the candidate should be processed during the current MDS0 iteration, false otherwise.
-// Function will only be applicate to classes which use multiple iterations.
-// Iteration layout (see md_stage_0): regular (itr 0) then angular (itr 1).
-static bool process_cand_itr(ModeDecisionContext* ctx, const ModeDecisionCandidate* cand, uint8_t itr) {
-    const PREDICTION_MODE mode        = cand->mbmi.mode;
-    const int             angle_delta = cand->mbmi.angle_delta[PLANE_TYPE_Y];
+// returns true if the regular mode did well enough at MDS0 to evaluate the mode with this angle delta too
+static bool angular_cand_allowed(const ModeDecisionContext* ctx, PREDICTION_MODE mode, int angle_delta) {
     assert(mode < INTRA_MODES);
     assert(abs(angle_delta) <= MAX_ANGLE_DELTA);
+    const int8_t th = abs(angle_delta) == 1 ? ctx->intra_ctrls.skip_angular_delta1_th
+        : abs(angle_delta) == 2             ? ctx->intra_ctrls.skip_angular_delta2_th
+                                            : ctx->intra_ctrls.skip_angular_delta3_th;
+    return th == -1 ||
+        !cost_dev_exceeds_th(ctx->mds0_reg_intra_cost[mode][0 + MAX_ANGLE_DELTA], ctx->mds0_best_reg_intra_cost, th);
+}
 
-    // Check whether the candidate belongs to the group evaluated by the current iteration.
-    if ((itr == 0) != (angle_delta == 0)) {
-        return false;
-    }
-
-    // Angular iteration: use the regular info to reduce the angular processing.
-    // Eval the child-angular if the parent-angular is the best out of the regular modes (i.e. the
-    // regular iteration eval)
-    if (itr == 1) {
-        const int8_t th = abs(angle_delta) == 1 ? ctx->intra_ctrls.skip_angular_delta1_th
-            : abs(angle_delta) == 2             ? ctx->intra_ctrls.skip_angular_delta2_th
-                                                : ctx->intra_ctrls.skip_angular_delta3_th;
-        if (th != -1 &&
-            cost_dev_exceeds_th(
-                ctx->mds0_reg_intra_cost[mode][0 + MAX_ANGLE_DELTA], ctx->mds0_best_reg_intra_cost, th)) {
-            return false;
+// Joint modes (mode and angle delta) of the deferred angular candidates that angular_cand_allowed() accepts
+static uint64_t allowed_angular_modes(const ModeDecisionContext* ctx) {
+    uint64_t joint_modes = 0;
+    for (int i = NON_DIRECTIONAL_MODES_COUNT; i < INTRA_MODES; i++) {
+        const PREDICTION_MODE mode   = reordered_y_mode[i];
+        const uint8_t         deltas = svt_av2_injected_angle_deltas(ctx, mode);
+        const int regular = NON_DIRECTIONAL_MODES_COUNT + (i - NON_DIRECTIONAL_MODES_COUNT) * TOTAL_ANGLE_DELTA_COUNT +
+            MAX_ANGLE_DELTA;
+        for (int delta = 1; delta <= MAX_ANGLE_DELTA; delta++) {
+            if ((deltas >> (delta - 1) & 1) && angular_cand_allowed(ctx, mode, delta)) {
+                joint_modes |= 1ull << (regular - delta) | 1ull << (regular + delta);
+            }
         }
     }
-
-    return true;
+    return joint_modes;
 }
 
 // returns true if the MRLS (CLASS_5) candidate should be processed at MDS0 (see the MrlCtrls fields used)
@@ -916,6 +913,7 @@ static void inject_pruned_mrl_candidates(PictureControlSet* pcs, ModeDecisionCon
         svt_av2_inject_mrl_candidates(pcs, ctx, cand_idx, cand_total_cnt);
         for (uint32_t i = start; i < *cand_total_cnt; i++) {
             ctx->fast_cand_array[i].cand_class = CAND_CLASS_5;
+            ctx->fast_cand_class[i]            = CAND_CLASS_5;
             memset(ctx->fast_cand_array[i].cctx_type, CCTX_NONE, sizeof(ctx->fast_cand_array[i].cctx_type));
             ctx->md_stage_0_count[CAND_CLASS_5]++;
         }
@@ -962,22 +960,51 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
 
     uint32_t tot_processed_cand = 0;
 
+    // The merged iteration takes the candidates with and without an angle delta
+    const uint8_t class_mask = tot_itr > 1 ? 0xff : (uint8_t)~FAST_CAND_ANGULAR;
+
     for (uint8_t itr = 0; itr < tot_itr; itr++) {
-        for (uint32_t cand_idx = 0; cand_idx < fast_cand_count; cand_idx++) {
-            if (fast_candidate_array[cand_idx].cand_class != ctx->target_class) {
+        const uint8_t itr_class = ctx->target_class | (itr == 1 ? FAST_CAND_ANGULAR : 0);
+        // The deferred candidates go through the mode list of the block, and are made behind the injected ones
+        const bool             deferred      = itr == 1 && ctx->defer_angular_cands;
+        const uint64_t         allowed_modes = deferred ? allowed_angular_modes(ctx) : 0;
+        const uint32_t         itr_cand_cnt  = !deferred ? fast_cand_count : allowed_modes ? LUMA_MODE_COUNT : 0;
+        ModeDecisionCandidate* deferred_cand = &fast_candidate_array[fast_cand_count];
+        for (uint32_t cand_idx = 0; cand_idx < itr_cand_cnt; cand_idx++) {
+            if (deferred) {
+                if (!(allowed_modes >> ctx->y_intra_mode_list[cand_idx] & 1)) {
+                    continue;
+                }
+                fill_angular_cand(ctx, deferred_cand, cand_idx);
+                // The best cost can be lower by now
+                if (!angular_cand_allowed(
+                        ctx, deferred_cand->mbmi.mode, deferred_cand->mbmi.angle_delta[PLANE_TYPE_Y])) {
+                    continue;
+                }
+            }
+            // Pass over 8 candidates without one of this iteration at once
+            if (!deferred && cand_idx % 8 == 0 && cand_idx + 8 <= fast_cand_count) {
+                const uint64_t ones = 0x0101010101010101ull;
+                uint64_t       cls;
+                memcpy(&cls, &ctx->fast_cand_class[cand_idx], sizeof(cls));
+                cls = (cls & class_mask * ones) ^ itr_class * ones;
+                if (!((cls - ones) & ~cls & (ones << 7))) {
+                    cand_idx += 7;
+                    continue;
+                }
+            }
+            if (!deferred && (ctx->fast_cand_class[cand_idx] & class_mask) != itr_class) {
                 continue;
             }
 
-            ModeDecisionCandidate* cand = &fast_candidate_array[cand_idx];
+            ModeDecisionCandidate* cand = deferred ? deferred_cand++ : &fast_candidate_array[cand_idx];
             // Check whether a candidate should be considered in the current iteration
-            if (tot_itr > 1 && !process_cand_itr(ctx, cand, itr)) {
+            if (itr == 1 && !deferred &&
+                !angular_cand_allowed(ctx, cand->mbmi.mode, cand->mbmi.angle_delta[PLANE_TYPE_Y])) {
                 continue;
             }
             if (ctx->target_class == CAND_CLASS_5 && !mrl_cand_allowed(ctx, cand)) {
                 continue;
-            }
-            if (itr == 1 && ctx->defer_angular_cands) {
-                fill_angular_cand(ctx, cand);
             }
 
             ModeDecisionCandidateBuffer* cand_bf = cand_bf_ptr_array_base[highest_cost_index];
