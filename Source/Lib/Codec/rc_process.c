@@ -496,6 +496,16 @@ void reset_rc_param(PictureParentControlSet* ppcs) {
 static void rc_init_frame_stats(PictureControlSet* pcs, SequenceControlSet* scs) {
     RATE_CONTROL*            rc   = &scs->enc_ctx->rc;
     PictureParentControlSet* ppcs = pcs->ppcs;
+    // Only a base layer picture starts a TPL group. A mini-GOP without one (the single picture left at the end of a
+    // sequence) is in no group and has no TPL stats: shut r0-based QPS/QPM, as when TPL is off
+    if (ppcs->r0_gen && !ppcs->tpl_stats_ready) {
+        ppcs->r0_gen            = false;
+        ppcs->r0_qps            = false;
+        ppcs->r0_delta_qp_md    = false;
+        ppcs->r0_delta_qp_quant = false;
+        ppcs->tpl_is_valid      = 0;
+        ppcs->r0                = 0;
+    }
     // Get r0
     if (ppcs->r0_gen) {
         svt_aom_generate_r0beta(ppcs);
@@ -612,6 +622,9 @@ static void rc_process_packetization_feedback(PictureParentControlSet* ppcs,
         if (scs->static_config.max_bit_rate) {
             svt_av2_coded_frames_stat_calc(ppcs);
         }
+    } else if (scs->static_config.rtc) {
+        svt_av2_rc_postencode_update_rtc(ppcs);
+        svt_aom_update_rc_counts(ppcs);
     } else {
         if (scs->static_config.gop_constraint_rc) {
             svt_av2_rc_postencode_update_gop_const(ppcs);
@@ -709,6 +722,8 @@ SvtErrorType svt_aom_rate_control_kernel_iter(void* context) {
                 if (scs->enc_ctx->rc_cfg.mode == AOM_Q) {
                     svt_av2_rc_calc_qindex_crf_cqp(pcs, scs);
                     svt_aom_setup_segmentation(pcs, scs);
+                } else if (scs->static_config.rtc) {
+                    svt_av2_rc_calc_qindex_rtc(pcs, scs);
                 } else {
                     svt_av2_rc_process_rate_allocation(pcs, scs);
                     svt_av2_rc_calc_qindex_rate_control(pcs, scs);

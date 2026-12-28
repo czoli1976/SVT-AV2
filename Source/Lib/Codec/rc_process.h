@@ -122,6 +122,19 @@ typedef struct {
     uint8_t      resize_denom;
 } ResizePendingParams;
 
+// Rate control state of the RTC mode (static_config.rtc, CBR). Class 0 is the key frames, class 1 + n temporal layer n.
+#define RTC_RC_CLASSES (1 + MAX_TEMPORAL_LAYERS)
+
+typedef struct RtcRateControl {
+    // Bits produced beyond the target bitrate: what waits in a link of that bitrate. Negative: unused budget.
+    int64_t  queue_bits;
+    uint32_t width; // picture size the state was set for
+    uint32_t height;
+    double   complexity[RTC_RC_CLASSES]; // rate model: bits = complexity * motion / q^RTC_RATE_EXPONENT (0: unknown)
+    double   motion[RTC_RC_CLASSES]; // average ME distortion of the last frame of the class
+    int      last_qindex[RTC_RC_CLASSES]; // q-index of the last frame of the class
+} RtcRateControl;
+
 typedef struct RATE_CONTROL {
     int     last_boosted_qindex; // Last boosted GF/KF/ARF q
     int     gfu_boost;
@@ -207,6 +220,8 @@ typedef struct RATE_CONTROL {
     // current and previous average base layer ME distortion
     uint32_t cur_avg_base_me_dist;
     uint32_t prev_avg_base_me_dist;
+
+    RtcRateControl rtc;
 } RATE_CONTROL;
 
 /**************************************
@@ -270,6 +285,10 @@ void svt_av2_rc_process_rate_allocation(struct PictureControlSet* pcs, struct Se
 void svt_av2_rc_calc_qindex_rate_control(struct PictureControlSet* pcs, struct SequenceControlSet* scs);
 void svt_av2_rc_postencode_update_gop_const(struct PictureParentControlSet* ppcs);
 void svt_av2_rc_postencode_update(struct PictureParentControlSet* ppcs);
+
+// CBR of the RTC mode
+void svt_av2_rc_calc_qindex_rtc(struct PictureControlSet* pcs, struct SequenceControlSet* scs);
+void svt_av2_rc_postencode_update_rtc(struct PictureParentControlSet* ppcs);
 
 // common stuff
 void    svt_av2_rc_init(struct SequenceControlSet* scs);
