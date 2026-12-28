@@ -6620,12 +6620,11 @@ static INLINE double derive_ssim_threshold_factor_for_full_md(SequenceControlSet
 
 // True when at least one transform block of the plane has coefficients
 static INLINE bool plane_has_eob(const uint16_t* eobs) {
+    uint16_t any = 0;
     for (int i = 0; i < MAX_TXBS_PER_BLOCK; i++) {
-        if (eobs[i]) {
-            return true;
-        }
+        any |= eobs[i];
     }
-    return false;
+    return any != 0;
 }
 
 /***************************************
