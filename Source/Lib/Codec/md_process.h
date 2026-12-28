@@ -1250,9 +1250,13 @@ typedef struct ModeDecisionContext {
     bool     luma_lost;
     uint64_t luma_lost_cost;
     // Disable multiway TX partitions in the current MD stage
-    uint8_t              mds_disable_multiway_tx_part;
-    TxtControls          txt_ctrls;
-    IstCtrls             ist_ctrls;
+    uint8_t     mds_disable_multiway_tx_part;
+    TxtControls txt_ctrls;
+    IstCtrls    ist_ctrls;
+    // RTC: no intra candidates for an inter picture's block with a best ME distortion per luma pixel below this one. 0: off
+    uint32_t rtc_intra_skip_dist_th;
+    // RTC M10+: blocks that cost fewer bits than this are not split in PD_PASS_0
+    uint32_t             rtc_pd0_split_min_bits;
     CctxControls         cctx_ctrls;
     PartitionCtrls       part_ctrls;
     DepthRefinementCtrls depth_refinement_ctrls;

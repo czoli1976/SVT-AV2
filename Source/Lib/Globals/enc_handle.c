@@ -4079,9 +4079,9 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
             scs->static_config.enc_mode = ENC_M9;
         }
     } else if (scs->static_config.rtc) {
-        if (scs->static_config.enc_mode > ENC_M12) {
-            SVT_WARN("Preset M%d is mapped to M12.\n", scs->static_config.enc_mode);
-            scs->static_config.enc_mode = ENC_M12;
+        if (scs->static_config.enc_mode > ENC_M13) {
+            SVT_WARN("Preset M%d is mapped to M13.\n", scs->static_config.enc_mode);
+            scs->static_config.enc_mode = ENC_M13;
         }
     }
 
@@ -4191,7 +4191,7 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     if (scs->static_config.pass == ENC_SINGLE_PASS && scs->static_config.rtc) {
         if (scs->static_config.enc_mode < ENC_M7) {
             scs->static_config.enc_mode = ENC_M7;
-            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M12);
+            SVT_WARN("rtc mode only supports presets [7-%d]. Forcing preset to 7.\n", ENC_M13);
         }
     }
     scs->static_config.tune                = config_struct->tune;
