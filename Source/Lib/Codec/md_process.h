@@ -882,15 +882,21 @@ typedef struct Mds0DistCacheEntry {
     uint8_t  hbd;
 } Mds0DistCacheEntry;
 
+#define FAST_CAND_ANGULAR 0x80
+
 typedef struct ModeDecisionContext {
     Dctor dctor;
 
     Fifo*                         mode_decision_configuration_input_fifo_ptr;
     Fifo*                         mode_decision_output_fifo_ptr;
     ModeDecisionCandidate*        fast_cand_array;
-    // When set, the angular CLASS_0 candidates (angle_delta != 0) hold only the fields that differ between the intra
-    // candidates; fill_angular_cand() copies the rest from intra_cand_base for those that MDS0 evaluates
+    // Class of each candidate of fast_cand_array, plus FAST_CAND_ANGULAR for the CLASS_0 candidates with an angle delta
+    uint8_t* fast_cand_class;
+    // When set, the angular CLASS_0 candidates (angle_delta != 0) are only counted when the candidates are injected. MDS0
+    // makes those that it evaluates with fill_angular_cand(), from intra_cand_base and the mode list of the block
     bool                          defer_angular_cands;
+    uint32_t                      deferred_cand_cnt;
+    uint8_t                       y_intra_mode_list[LUMA_MODE_COUNT];
     ModeDecisionCandidate         intra_cand_base;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     ModeDecisionCandidateBuffer*  cand_bf_pool;

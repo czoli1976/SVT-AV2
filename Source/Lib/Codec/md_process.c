@@ -92,6 +92,7 @@ static void mode_decision_context_dctor(Ptr p) {
     SVT_FREE_ALIGNED(obj->ifs_pred);
     SVT_FREE_ALIGNED(obj->comp_conv_cache);
     SVT_FREE_ARRAY(obj->fast_cand_array);
+    SVT_FREE_ARRAY(obj->fast_cand_class);
     SVT_FREE_ARRAY(obj->mode_cache);
     SVT_FREE_ARRAY(obj->known_cost);
     SVT_FREE_ARRAY(obj->known_cost_tag);
@@ -850,6 +851,7 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
     // Fast Candidate Array
     uint16_t max_can_count = svt_aom_get_max_can_count(enc_mode);
     SVT_MALLOC_ARRAY(ctx->fast_cand_array, max_can_count);
+    SVT_MALLOC_ARRAY(ctx->fast_cand_class, max_can_count);
     SVT_MALLOC_2D(ctx->injected_mvs, max_can_count, 2);
     SVT_MALLOC_ARRAY(ctx->injected_ref_types, max_can_count);
 
