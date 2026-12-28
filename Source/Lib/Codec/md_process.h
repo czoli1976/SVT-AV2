@@ -829,6 +829,32 @@ static INLINE int md_mode_cache_step(int side_mi) {
     return side_mi <= 2 ? 1 : side_mi <= 8 ? side_mi / 4 : side_mi / 2;
 }
 
+// Everything that a sub-pel search depends on. No padding: compared with memcmp()
+typedef struct SubpelSearchKey {
+    uint32_t sb_id;
+    uint16_t blk_org_x;
+    uint16_t blk_org_y;
+    Mv       start_mv;
+    Mv       ref_mv;
+    int32_t  error_per_bit;
+    uint8_t  bsize;
+    int8_t   ref;
+    uint8_t  stage;
+    uint8_t  forced_stop;
+    uint16_t iters_per_step;
+    uint16_t search_type;
+} SubpelSearchKey;
+
+#define SUBPEL_CACHE_SIZE 512
+
+// Result of a sub-pel search of PD_PASS_0
+typedef struct SubpelCacheEntry {
+    SubpelSearchKey key;
+    Mv              best_mv;
+    uint32_t        center_error;
+    int             best_error;
+} SubpelCacheEntry;
+
 // MDS0 distortion of a single-reference translation in PD_PASS_0, reused by PD_PASS_1 for the same prediction
 // (also of the average of two translations)
 #define MDS0_DIST_CACHE_LOG2 10
@@ -1197,6 +1223,9 @@ typedef struct ModeDecisionContext {
     uint16_t best_fp_mvp_idx[INTER_REFS_PER_FRAME];
     uint32_t best_fp_mvp_dist[INTER_REFS_PER_FRAME];
     uint32_t fp_me_dist[INTER_REFS_PER_FRAME];
+    // PD_PASS_1 takes the results of PD_PASS_0 for the searches with the same key
+    SubpelCacheEntry subpel_cache[SUBPEL_CACHE_SIZE];
+    uint32_t         subpel_cache_sb_id;
     // Advanced once per superblock, before PD_PASS_0, so a later superblock does not match an earlier distortion
     uint32_t           mds0_dist_cache_sb_id;
     Mds0DistCacheEntry mds0_dist_cache[MDS0_DIST_CACHE_SIZE];

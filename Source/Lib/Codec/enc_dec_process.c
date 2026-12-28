@@ -1508,8 +1508,8 @@ static void update_sb_cdf_and_rate_est(PictureControlSet* pcs, EncDecContext* ed
         cdf_dbg_reset_write_all();
     }
 #endif
-    if (scs->pic_based_rate_est && scs->enc_dec_segment_row_count_array == 1 &&
-        scs->enc_dec_segment_col_count_array == 1) {
+    if (scs->pic_based_rate_est && ppcs->av2_cm->tiles.cols * ppcs->av2_cm->tiles.rows == 1 &&
+        scs->enc_dec_segment_row_count_array == 1 && scs->enc_dec_segment_col_count_array == 1) {
         if (sb_index == 0) {
             pcs->ec_ctx_array[sb_index] = pcs->md_frame_context;
         } else {
@@ -1562,7 +1562,7 @@ static void update_sb_cdf_and_rate_est(PictureControlSet* pcs, EncDecContext* ed
 }
 
 static void assign_ep_neighbor_arrays(PictureControlSet* pcs, EncDecContext* ed_ctx, uint16_t sb_index,
-                                      uint32_t x_sb_index) {
+                                      bool tile_col_start) {
     ModeDecisionContext* md_ctx = ed_ctx->md_ctx;
     MACROBLOCKD*         xd     = &md_ctx->av2x->e_mbd;
     const int            mi_row = md_ctx->sb_origin_y >> MI_SIZE_LOG2;
@@ -1589,7 +1589,7 @@ static void assign_ep_neighbor_arrays(PictureControlSet* pcs, EncDecContext* ed_
     xd->left_entropy_context[2]  = (ENTROPY_CONTEXT*)(pcs->ep_cr_dc_sign_level_coeff_na_update[tile_i]->left_array) +
         ((mi_row & ~MAX_MIB_MASK) >> ss_y);
 
-    if (x_sb_index == 0) {
+    if (tile_col_start) {
         int bh = mi_size_high[pcs->ppcs->av2_cm->sb_size];
         memset(xd->left_partition_context[0] + (mi_row & MAX_MIB_MASK), 0, bh * sizeof(PARTITION_CONTEXT));
         memset(xd->left_partition_context[1] + (mi_row & MAX_MIB_MASK), 0, bh * sizeof(PARTITION_CONTEXT));
@@ -1797,7 +1797,9 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         av2_tx_cache_new_scope(&ed_ctx->md_ctx->av2x->tx_result_cache);
 
                         svt_aom_bank_before_change(ed_ctx->md_ctx);
-                        if (sb_origin_x == 0) { //TODO tile start check
+                        const bool tile_col_start = (int32_t)(sb_origin_x >> MI_SIZE_LOG2) ==
+                            sb_ptr->tile_info.mi_col_start;
+                        if (tile_col_start) {
                             av2_zero(ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank);
                             av2_zero(ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank);
                         } else {
@@ -1806,7 +1808,10 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             av2_copy_warp_param_bank(&ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank, &pcs->warp_param_bank_array[sb_index - 1]);
                         }
 
-                        av2_tile_init(&ed_ctx->md_ctx->av2x->e_mbd.tile, pcs->ppcs->av2_cm, 0, 0);
+                        av2_tile_init(&ed_ctx->md_ctx->av2x->e_mbd.tile,
+                                      pcs->ppcs->av2_cm,
+                                      ed_ctx->tile_index / pcs->ppcs->av2_cm->tiles.cols,
+                                      ed_ctx->tile_index % pcs->ppcs->av2_cm->tiles.cols);
                         av2_reset_refmv_bank(pcs->ppcs->av2_cm,
                                              &ed_ctx->md_ctx->av2x->e_mbd,
                                              &ed_ctx->md_ctx->av2x->e_mbd.tile,
@@ -1871,6 +1876,11 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             // PD_PASS_0 produces only decision info, so PD_PASS_1 must restart
                             // from the SB entry state.
                             md_ctx->pd_pass = PD_PASS_0;
+                            // Keep this id in step with subpel_cache_on in md_subpel_search().
+                            if (pcs->scs->static_config.rtc &&
+                                (pcs->enc_mode <= ENC_M1 || pcs->enc_mode >= ENC_M10)) {
+                                md_ctx->subpel_cache_sb_id++;
+                            }
                             md_ctx->mds0_dist_cache_sb_id++;
                             sig_deriv_enc_dec(scs, pcs, md_ctx);
 
@@ -1899,7 +1909,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
 
                             // Restore other SB entry state updated during MD.
                             svt_aom_bank_before_change(md_ctx);
-                            if (md_ctx->sb_origin_x == 0) { //TODO tile start check
+                            if (tile_col_start) {
                                 av2_zero(md_ctx->av2x->e_mbd.ref_mv_bank);
                                 av2_zero(md_ctx->av2x->e_mbd.warp_param_bank);
                             } else {
@@ -1948,7 +1958,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                         sb_ptr->final_blk_cnt = 0;
 
                         // Assign the encode-pass partition/entropy neighbour arrays for this SB, mirroring the EC pass
-                        assign_ep_neighbor_arrays(pcs, ed_ctx, sb_index, x_sb_index);
+                        assign_ep_neighbor_arrays(pcs, ed_ctx, sb_index, tile_col_start);
 
                         // Allocate the root ptree node on the fly; child nodes are allocated as
                         // needed for each split partition (see svt_aom_encode_sb).

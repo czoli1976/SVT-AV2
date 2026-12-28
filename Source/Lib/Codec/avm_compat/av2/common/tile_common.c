@@ -46,10 +46,13 @@ AV2_LEVEL av2_single_tile_level(AV2_LEVEL level, int tier, int width, int height
 }
 
 // av2_get_tile_limits: SVT-simplified (drops the level/tier tile-size limits). See libavm for full.
-void av2_get_tile_limits(struct CommonTileParams* tiles, int mi_rows, int mi_cols, int mib_size_log2) {
+void av2_get_tile_limits(struct CommonTileParams* tiles, int mi_rows, int mi_cols, int mib_size_log2,
+                         int seq_mib_size_log2) {
     tiles->mib_size_log2 = mib_size_log2;
     tiles->mi_rows       = mi_rows;
     tiles->mi_cols       = mi_cols;
+    tiles->scale_sb      = seq_mib_size_log2 - mib_size_log2;
+    assert(tiles->scale_sb >= 0 && tiles->scale_sb <= 1);
 
     const int aligned_cols = ALIGN_POWER_OF_TWO(mi_cols, mib_size_log2);
     const int aligned_rows = ALIGN_POWER_OF_TWO(mi_rows, mib_size_log2);
@@ -70,49 +73,76 @@ void av2_get_tile_limits(struct CommonTileParams* tiles, int mi_rows, int mi_col
     tiles->min_log2_rows = AVMMAX(tiles->min_log2 - tiles->max_log2_cols, 0);
 }
 
-// av2_get_seq_tile_limits: SVT-simplified (drops the level/tier args). See libavm for full.
-void av2_get_seq_tile_limits(struct TileInfoSyntax* tiles, int frame_height, int frame_width, int mib_size_log2) {
-    const int cm_mi_rows = ALIGN_POWER_OF_TWO(frame_height, 3) >> MI_SIZE_LOG2;
-    const int cm_mi_cols = ALIGN_POWER_OF_TWO(frame_width, 3) >> MI_SIZE_LOG2;
-    av2_get_tile_limits(&tiles->tile_info, cm_mi_rows, cm_mi_cols, mib_size_log2);
+// Uniform spacing of AV2: the whole superblocks (of the sequence SB size) are divided evenly, the first tiles take the
+// remainder, and a partial superblock at the frame edge belongs to the last tile. Returns the number of tiles.
+static int calculate_uniform_tiles(int* start_sb_array, int* size_sb, int mi_size, int sb_count, int mib_size_log2,
+                                   int scale_sb, int log2_tiles) {
+    const int seq_mib_size_log2 = mib_size_log2 + scale_sb;
+    const int seq_sb_count      = ALIGN_POWER_OF_TWO(mi_size, seq_mib_size_log2) >> seq_mib_size_log2;
+    const int full_sb_count     = mi_size >> seq_mib_size_log2;
+    const int base_size_sb      = full_sb_count >> log2_tiles;
+    int       extra_sbs         = full_sb_count - (base_size_sb << log2_tiles);
+    if (base_size_sb == 0) {
+        extra_sbs += seq_sb_count - full_sb_count;
+    }
+    *size_sb = full_sb_count > 0 ? ((base_size_sb + (extra_sbs > 0)) << scale_sb) : 1;
+    assert(*size_sb > 0);
+
+    int i = 0;
+    for (int start_sb = 0; start_sb < seq_sb_count && i < (1 << log2_tiles); i++) {
+        start_sb_array[i] = start_sb << scale_sb;
+        start_sb += base_size_sb + (extra_sbs > 0);
+        if (extra_sbs > 0) {
+            extra_sbs--;
+        }
+    }
+    start_sb_array[i] = sb_count;
+    return i;
 }
 
 // av2_calculate_tile_cols: SVT-simplified (uniform spacing only). See libavm for full.
 void av2_calculate_tile_cols(struct CommonTileParams* tiles) {
-    if (tiles->uniform_spacing) {
-        const int tile_cols = 1 << tiles->log2_cols;
-        const int size_sb   = (tiles->sb_cols + tile_cols - 1) >> tiles->log2_cols;
-        int       start     = 0;
-        for (int i = 0; i < tile_cols && start < tiles->sb_cols; i++) {
-            tiles->col_start_sb[i] = start;
-            start += size_sb;
-        }
-        tiles->cols                      = tile_cols;
-        tiles->col_start_sb[tiles->cols] = tiles->sb_cols;
-        tiles->width                     = AVMMIN(size_sb << tiles->mib_size_log2, tiles->mi_cols);
-        tiles->min_inner_width           = (tiles->cols > 1) ? tiles->width : 0;
-        /* Update row log2 bounds based on achieved col count. */
-        tiles->min_log2_rows = AVMMAX(tiles->min_log2 - tiles->log2_cols, 0);
-        tiles->max_height_sb = tiles->sb_rows >> tiles->min_log2_rows;
-    }
-    /* AVM_FUTURE: non-uniform (explicit widths) path. */
+    assert(tiles->uniform_spacing);
+    int size_sb;
+    tiles->cols      = calculate_uniform_tiles(tiles->col_start_sb,
+                                          &size_sb,
+                                          tiles->mi_cols,
+                                          tiles->sb_cols,
+                                          tiles->mib_size_log2,
+                                          tiles->scale_sb,
+                                          tiles->log2_cols);
+    tiles->log2_cols = tile_log2(1, tiles->cols);
+    tiles->width     = AVMMIN(size_sb << tiles->mib_size_log2, tiles->mi_cols);
+    // Only valid with two tile columns or more (otherwise there is no inner tile width)
+    tiles->min_inner_width = tiles->cols > 1 ? tiles->width : -1;
+    /* Update row log2 bounds based on achieved col count. */
+    tiles->min_log2_rows = AVMMAX(tiles->min_log2 - tiles->log2_cols, 0);
+    tiles->max_height_sb = tiles->sb_rows >> tiles->min_log2_rows;
 }
 
 // av2_calculate_tile_rows: SVT-simplified (uniform spacing only). See libavm for full.
 void av2_calculate_tile_rows(struct CommonTileParams* tiles) {
-    if (tiles->uniform_spacing) {
-        const int tile_rows = 1 << tiles->log2_rows;
-        const int size_sb   = (tiles->sb_rows + tile_rows - 1) >> tiles->log2_rows;
-        int       start     = 0;
-        for (int i = 0; i < tile_rows && start < tiles->sb_rows; i++) {
-            tiles->row_start_sb[i] = start;
-            start += size_sb;
-        }
-        tiles->rows                      = tile_rows;
-        tiles->row_start_sb[tiles->rows] = tiles->sb_rows;
-        tiles->height                    = AVMMIN(size_sb << tiles->mib_size_log2, tiles->mi_rows);
-    }
-    /* AVM_FUTURE: non-uniform path. */
+    assert(tiles->uniform_spacing);
+    int size_sb;
+    tiles->rows      = calculate_uniform_tiles(tiles->row_start_sb,
+                                          &size_sb,
+                                          tiles->mi_rows,
+                                          tiles->sb_rows,
+                                          tiles->mib_size_log2,
+                                          tiles->scale_sb,
+                                          tiles->log2_rows);
+    tiles->log2_rows = tile_log2(1, tiles->rows);
+    tiles->height    = AVMMIN(size_sb << tiles->mib_size_log2, tiles->mi_rows);
+}
+
+void svt_av2_set_uniform_tiles(struct CommonTileParams* tiles, int mi_rows, int mi_cols, int mib_size_log2,
+                               int seq_mib_size_log2, int log2_cols, int log2_rows) {
+    av2_get_tile_limits(tiles, mi_rows, mi_cols, mib_size_log2, seq_mib_size_log2);
+    tiles->uniform_spacing = 1;
+    tiles->log2_cols       = AVMMIN(AVMMAX(log2_cols, tiles->min_log2_cols), tiles->max_log2_cols);
+    av2_calculate_tile_cols(tiles);
+    tiles->log2_rows = AVMMIN(AVMMAX(log2_rows, tiles->min_log2_rows), tiles->max_log2_rows);
+    av2_calculate_tile_rows(tiles);
 }
 
 void av2_tile_set_row(TileInfo* tile, const AV2_COMMON* cm, int row) {

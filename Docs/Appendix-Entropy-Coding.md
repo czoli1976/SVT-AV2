@@ -140,12 +140,11 @@ candidate primary reference for each tile (`pri_ref_search_code_tile()`), and
 once more for every tile after the selection (`pri_ref_search_finalize()`).
 
 When all tiles are done, the TIP output decision is finalized
-(`svt_av2_finalize_tip_mode()`), the CDF symbol counters are reset
-(`svt_av2_reset_cdf_symbol_counters()`), and the CDFs of the last tile are
-stored in the reference object (`ref->frame_context`) for frames that will use
-this frame as primary reference.
-
-<!-- REVIEW: ec_process.c saves the CDFs of the last tile (ec_info[tile_cnt - 1]), while write_tile_info() in avm_bitstream.c signals context_update_tile_id = 0 for multi-tile frames when CDF averaging type 1 is off. Per the specification, the decoder saves the CDFs of tile context_update_tile_id. Confirm that these match for multi-tile encodes. -->
+(`svt_av2_finalize_tip_mode()`). With several tiles, their CDFs are averaged
+(`average_tile_cdfs()`). Then the CDF symbol counters are scaled
+(`svt_av2_reset_cdf_symbol_counters()`), and the CDFs are stored in the
+reference object (`ref->frame_context`) for frames that will use this frame as
+primary reference.
 
 ### 2.3 Primary reference frame and frame contexts
 
@@ -258,7 +257,7 @@ No command line option controls entropy coding.
 | **Flag**             | **Level** | **Description**                                                                                                                                                                       |
 | -------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | enable_avg_cdf       | Sequence  | CDF averaging on/off (`svt_aom_get_avg_cdf_level()`).                                                                                                                                 |
-| avg_cdf_type         | Sequence  | 0: blend primary and secondary reference CDFs. 1: average the tile CDFs (used only with `single_picture_header_flag`).                                                                |
+| avg_cdf_type         | Sequence  | 0: blend primary and secondary reference CDFs. 1: average the tile CDFs (several tiles, or `single_picture_header_flag`).                                                             |
 | cross_frame_context  | Frame     | Always `CROSS_FRAME_CONTEXT_FORWARD`.                                                                                                                                                 |
 | disable_cdf_update   | Frame     | Always 0 (CDFs adapt), except for BRU-inactive or bridge frames (not produced by SVT-AV2).                                                                                            |
 | primary_ref_frame    | Frame     | Derived (`set_primary_ref_frame()`), then searched at entropy coding (`pri_ref_search`). Signaled only when the search picks another reference.                                       |
@@ -287,8 +286,9 @@ Presets above M5 are mapped to M5 (all intra: MRS and MR to M0, above M9 to M9).
 `svt_aom_get_avg_cdf_level()` and `svt_aom_get_update_cdf_level_default()` /
 `svt_aom_get_update_cdf_level_allintra()` are in `enc_mode_config.c`.
 `pri_ref_search` is set in `svt_aom_sig_deriv_mode_decision_config_default()`. When
-`enable_avg_cdf` is 1, SVT-AV2 uses `avg_cdf_type` 0, except for single picture
-headers, which require `enable_avg_cdf` = 1 and `avg_cdf_type` = 1.
+`enable_avg_cdf` is 1, SVT-AV2 uses `avg_cdf_type` 0, except with several tiles
+and for single picture headers: these have `enable_avg_cdf` = 1 and
+`avg_cdf_type` = 1 at every preset.
 `update_cdf_level` 1 sets both `update_se` and `update_coef`; level 0 clears
 both (`set_cdf_controls()`).
 
@@ -300,7 +300,7 @@ both (`set_cdf_controls()`).
   reference frame search picked a reference other than the derived one,
   followed by its index), the cross-frame context flag (`cross_frame_context` disabled = 0), and
   `disable_cdf_update` = 0.
-- Tile info: `context_update_tile_id` (written as 0) for multi-tile frames
+- Tile info: `context_update_tile_id` (the largest tile) for multi-tile frames
   when tile CDF averaging (`avg_cdf_type` 1) is not used.
 
 ## 5. Code provenance

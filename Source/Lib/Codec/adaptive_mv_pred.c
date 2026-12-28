@@ -191,7 +191,7 @@ void svt_aom_init_xd(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_
         x->mv_costs    = &ctx->md_rate_est_ctx->mv_costs;
         x->rdmult      = (int)(ctx->hbd_md ? ctx->rdmult[SVT_10_BIT_MD] : ctx->rdmult[SVT_8_BIT_MD]);
         av2_set_mv_limits(&cm->mi_params, &x->mv_limits, mi_row, mi_col, bh, bw, AVM_BORDER_IN_PIXELS);
-        av2_tile_init(&xd->tile, cm, 0, 0); //TODO: get from sb
+        av2_tile_init(&xd->tile, cm, ctx->tile_index / cm->tiles.cols, ctx->tile_index % cm->tiles.cols);
         set_offsets(cm, xd, bsize, mi_row, mi_col, bw, bh, x_mis, y_mis, pc_tree->parent, pc_tree->index);
 
         // The tree the mode info belongs to. Initialize the chroma related parameters

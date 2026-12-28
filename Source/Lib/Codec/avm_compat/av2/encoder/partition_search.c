@@ -6425,12 +6425,16 @@ int64_t get_dist_offset_by_deblock(PictureControlSet* pcs, ModeDecisionContext* 
     int v_start = y0;
     int area_w  = w;
     int area_h  = h;
-    if (y0 > 0) { // xd->up_available (single tile)
+    // Only the pixels of the tile: another thread may be coding the tile above or on the left
+    const SV1_TileInfo* const tile           = &ctx->sb_ptr->tile_info;
+    const bool                up_available   = y0 > tile->mi_row_start << MI_SIZE_LOG2;
+    const bool                left_available = x0 > tile->mi_col_start << MI_SIZE_LOG2;
+    if (up_available) {
         const int v_offset = bh == 4 ? 4 : 8;
         v_start -= v_offset;
         area_h += v_offset;
     }
-    if (x0 > 0) { // xd->left_available (single tile)
+    if (left_available) {
         const int h_offset = bw == 4 ? 4 : 8;
         h_start -= h_offset;
         area_w += h_offset;
@@ -6441,8 +6445,8 @@ int64_t get_dist_offset_by_deblock(PictureControlSet* pcs, ModeDecisionContext* 
     const uint32_t  stride  = ctx->dlk_rd_luma_stride;
     uint16_t* const scratch = ctx->dlk_rd_luma;
     uint16_t* const blk_org = scratch + DLK_RD_MARGIN * stride + DLK_RD_MARGIN;
-    const int       top     = AVMMIN(DLK_RD_MARGIN, y0);
-    const int       left    = AVMMIN(DLK_RD_MARGIN, x0);
+    const int       top     = up_available ? AVMMIN(DLK_RD_MARGIN, y0) : 0;
+    const int       left    = left_available ? AVMMIN(DLK_RD_MARGIN, x0) : 0;
     dlk_rd_copy_to_16bit(rec_pic->y_buffer, rec_pic->y_stride, hbd, x0 - left, y0 - top,
                          blk_org - top * (int)stride - left, stride, left + w, top); // above, incl. corner
     dlk_rd_copy_to_16bit(rec_pic->y_buffer, rec_pic->y_stride, hbd, x0 - left, y0, blk_org - left, stride, left, h);
@@ -6485,7 +6489,7 @@ int64_t get_dist_offset_by_deblock(PictureControlSet* pcs, ModeDecisionContext* 
         const int is_left = i < bh4;
         const int nb_row  = is_left ? mi_row + i : mi_row - 1;
         const int nb_col  = is_left ? mi_col - 1 : mi_col + (i - bh4);
-        if (nb_row < 0 || nb_col < 0) {
+        if (nb_row < tile->mi_row_start || nb_col < tile->mi_col_start) {
             continue;
         }
         MB_MODE_INFO* nb = mi_params->mi_grid_base[get_mi_grid_idx(mi_params, nb_row, nb_col)];

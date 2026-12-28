@@ -484,6 +484,262 @@ void svt_av2_shift_cdf_symbols(FRAME_CONTEXT* ctx_ptr, unsigned int total_tiles_
     SHIFT_CDF(ctx_ptr->cctx_type_cdf, CCTX_TYPES);
 }
 
+static AVM_INLINE void cumulative_avg_cdf_symbol(avm_cdf_prob* cdf_ptr, const avm_cdf_prob* cdf_ptr_tile, int num_cdfs,
+                                                 int cdf_stride, int nsymbs, unsigned int total_tiles_log2) {
+    for (int i = 0; i < num_cdfs; i++) {
+        for (int j = 0; j <= nsymbs; j++) {
+            const int index = i * cdf_stride + j;
+            cdf_ptr[index]  = (avm_cdf_prob)(cdf_ptr[index] + (cdf_ptr_tile[index] >> total_tiles_log2));
+            assert(cdf_ptr[index] < CDF_PROB_TOP);
+        }
+    }
+}
+
+#define CUMULATIVE_AVG_CDF(cname_cdf, cname_tile, nsymbs) \
+    CUMULATIVE_AVG_CDF_STRIDE(cname_cdf, cname_tile, nsymbs, CDF_SIZE(nsymbs))
+#define CUMULATIVE_AVG_CDF_STRIDE(cname_cdf, cname_tile, nsymbs, cdf_stride)                              \
+    do {                                                                                                  \
+        avm_cdf_prob*       cdf_ptr      = (avm_cdf_prob*)cname_cdf;                                      \
+        const avm_cdf_prob* cdf_ptr_tile = (const avm_cdf_prob*)cname_tile;                               \
+        int                 array_size   = (int)sizeof(cname_cdf) / sizeof(avm_cdf_prob);                 \
+        int                 num_cdfs     = array_size / cdf_stride;                                       \
+        cumulative_avg_cdf_symbol(cdf_ptr, cdf_ptr_tile, num_cdfs, cdf_stride, nsymbs, total_tiles_log2); \
+    } while (0)
+
+static void cumulative_avg_nmv(nmv_context* nmv_ptr, const nmv_context* nmv_tile, int total_tiles_log2) {
+    CUMULATIVE_AVG_CDF(nmv_ptr->joint_shell_set_cdf, nmv_tile->joint_shell_set_cdf, 2);
+    for (int prec = 0; prec < NUM_MV_PRECISIONS; prec++) {
+        const int num_mv_class = get_default_num_shell_class(prec);
+        int       num_mv_class_0, num_mv_class_1;
+        split_num_shell_class(num_mv_class, &num_mv_class_0, &num_mv_class_1);
+        CUMULATIVE_AVG_CDF(
+            nmv_ptr->joint_shell_class_cdf_0[prec], nmv_tile->joint_shell_class_cdf_0[prec], num_mv_class_0);
+        if (prec == MV_PRECISION_ONE_EIGHTH_PEL) {
+            CUMULATIVE_AVG_CDF(
+                nmv_ptr->joint_shell_class_cdf_1[prec], nmv_tile->joint_shell_class_cdf_1[prec], num_mv_class_1 - 1);
+            CUMULATIVE_AVG_CDF(
+                nmv_ptr->joint_shell_last_two_classes_cdf, nmv_tile->joint_shell_last_two_classes_cdf, 2);
+        } else {
+            CUMULATIVE_AVG_CDF(
+                nmv_ptr->joint_shell_class_cdf_1[prec], nmv_tile->joint_shell_class_cdf_1[prec], num_mv_class_1);
+        }
+    }
+    CUMULATIVE_AVG_CDF(nmv_ptr->shell_offset_low_class_cdf, nmv_tile->shell_offset_low_class_cdf, 2);
+    CUMULATIVE_AVG_CDF(nmv_ptr->shell_offset_class2_cdf, nmv_tile->shell_offset_class2_cdf, 2);
+    CUMULATIVE_AVG_CDF(nmv_ptr->shell_offset_other_class_cdf, nmv_tile->shell_offset_other_class_cdf, 2);
+    CUMULATIVE_AVG_CDF(nmv_ptr->col_mv_greater_flags_cdf, nmv_tile->col_mv_greater_flags_cdf, 2);
+    CUMULATIVE_AVG_CDF(nmv_ptr->col_mv_index_cdf, nmv_tile->col_mv_index_cdf, 2);
+    CUMULATIVE_AVG_CDF(nmv_ptr->amvd_joints_cdf, nmv_tile->amvd_joints_cdf, MV_JOINTS);
+    for (int i = 0; i < 2; i++) {
+        CUMULATIVE_AVG_CDF(nmv_ptr->comps[i].amvd_indices_cdf, nmv_tile->comps[i].amvd_indices_cdf, MAX_AMVD_INDEX);
+    }
+}
+
+// Adds the CDFs of a tile, divided by the number of averaged tiles.
+void svt_av2_cumulative_avg_cdf_symbols(FRAME_CONTEXT* ctx_ptr, const FRAME_CONTEXT* ctx_tile,
+                                        unsigned int total_tiles_log2) {
+    CUMULATIVE_AVG_CDF(ctx_ptr->txb_skip_cdf, ctx_tile->txb_skip_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->v_txb_skip_cdf, ctx_tile->v_txb_skip_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_extra_cdf, ctx_tile->eob_extra_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->dc_sign_cdf, ctx_tile->dc_sign_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_flag_cdf16, ctx_tile->eob_flag_cdf16, EOB_MAX_SYMS - 6);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_flag_cdf32, ctx_tile->eob_flag_cdf32, EOB_MAX_SYMS - 5);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_flag_cdf64, ctx_tile->eob_flag_cdf64, EOB_MAX_SYMS - 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_flag_cdf128, ctx_tile->eob_flag_cdf128, EOB_MAX_SYMS - 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_flag_cdf256, ctx_tile->eob_flag_cdf256, EOB_MAX_SYMS - 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_flag_cdf512, ctx_tile->eob_flag_cdf512, EOB_MAX_SYMS - 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->eob_flag_cdf1024, ctx_tile->eob_flag_cdf1024, EOB_MAX_SYMS - 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_eob_cdf, ctx_tile->coeff_base_eob_cdf, 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_bob_cdf, ctx_tile->coeff_base_bob_cdf, 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->intra_dip_cdf, ctx_tile->intra_dip_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->intra_dip_mode_n6_cdf, ctx_tile->intra_dip_mode_n6_cdf, 6);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_lf_cdf, ctx_tile->coeff_base_lf_cdf, LF_BASE_SYMBOLS);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_lf_eob_cdf, ctx_tile->coeff_base_lf_eob_cdf, LF_BASE_SYMBOLS - 1);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_br_lf_cdf, ctx_tile->coeff_br_lf_cdf, BR_CDF_SIZE);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_cdf, ctx_tile->coeff_base_cdf, 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->idtx_sign_cdf, ctx_tile->idtx_sign_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_cdf_idtx, ctx_tile->coeff_base_cdf_idtx, 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_br_cdf_idtx, ctx_tile->coeff_br_cdf_idtx, BR_CDF_SIZE);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_br_cdf, ctx_tile->coeff_br_cdf, BR_CDF_SIZE);
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_single_mode_cdf, ctx_tile->inter_single_mode_cdf, INTER_SINGLE_MODES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_uv_cdf, ctx_tile->coeff_base_uv_cdf, 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_br_uv_cdf, ctx_tile->coeff_br_uv_cdf, BR_CDF_SIZE);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_eob_uv_cdf, ctx_tile->coeff_base_eob_uv_cdf, 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_lf_uv_cdf, ctx_tile->coeff_base_lf_uv_cdf, LF_BASE_SYMBOLS);
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_lf_eob_uv_cdf, ctx_tile->coeff_base_lf_eob_uv_cdf, LF_BASE_SYMBOLS - 1);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_warp_mode_cdf, ctx_tile->inter_warp_mode_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->is_warpmv_or_warp_newmv_cdf, ctx_tile->is_warpmv_or_warp_newmv_cdf, 2);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->refinemv_flag_cdf, ctx_tile->refinemv_flag_cdf, REFINEMV_NUM_MODES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->drl_cdf, ctx_tile->drl_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->skip_drl_cdf, ctx_tile->skip_drl_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->tip_drl_cdf, ctx_tile->tip_drl_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->use_optflow_cdf, ctx_tile->use_optflow_cdf, 2);
+
+    CUMULATIVE_AVG_CDF(
+        ctx_ptr->inter_compound_mode_is_joint_cdf, ctx_tile->inter_compound_mode_is_joint_cdf, NUM_OPTIONS_IS_JOINT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_compound_mode_non_joint_type_cdf,
+                       ctx_tile->inter_compound_mode_non_joint_type_cdf,
+                       NUM_OPTIONS_NON_JOINT_TYPE);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_compound_mode_same_refs_cdf,
+                       ctx_tile->inter_compound_mode_same_refs_cdf,
+                       INTER_COMPOUND_SAME_REFS_TYPES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cwp_idx_cdf, ctx_tile->cwp_idx_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->amvd_mode_cdf, ctx_tile->amvd_mode_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->jmvd_scale_mode_cdf, ctx_tile->jmvd_scale_mode_cdf, JOINT_NEWMV_SCALE_FACTOR_CNT);
+    CUMULATIVE_AVG_CDF(
+        ctx_ptr->jmvd_amvd_scale_mode_cdf, ctx_tile->jmvd_amvd_scale_mode_cdf, JOINT_AMVD_SCALE_FACTOR_CNT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->compound_type_cdf, ctx_tile->compound_type_cdf, MASKED_COMPOUND_TYPES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wedge_quad_cdf, ctx_tile->wedge_quad_cdf, WEDGE_QUADS);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wedge_angle_cdf, ctx_tile->wedge_angle_cdf, QUAD_WEDGE_ANGLES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wedge_dist_cdf, ctx_tile->wedge_dist_cdf, NUM_WEDGE_DIST);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wedge_dist_cdf2, ctx_tile->wedge_dist_cdf2, NUM_WEDGE_DIST - 1);
+    CUMULATIVE_AVG_CDF(ctx_ptr->warp_interintra_cdf, ctx_tile->warp_interintra_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->interintra_cdf, ctx_tile->interintra_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wedge_interintra_cdf, ctx_tile->wedge_interintra_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->interintra_mode_cdf, ctx_tile->interintra_mode_cdf, INTERINTRA_MODES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->warp_causal_cdf, ctx_tile->warp_causal_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->warp_delta_param_cdf, ctx_tile->warp_delta_param_cdf, WARP_DELTA_NUMSYMBOLS_LOW);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->warp_precision_idx_cdf, ctx_tile->warp_precision_idx_cdf, NUM_WARP_PRECISION_MODES);
+    CUMULATIVE_AVG_CDF(
+        ctx_ptr->warp_delta_param_high_cdf, ctx_tile->warp_delta_param_high_cdf, WARP_DELTA_NUMSYMBOLS_HIGH);
+    CUMULATIVE_AVG_CDF(ctx_ptr->warp_param_sign_cdf, ctx_tile->warp_param_sign_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->warp_ref_idx_cdf, ctx_tile->warp_ref_idx_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->warpmv_with_mvd_flag_cdf, ctx_tile->warpmv_with_mvd_flag_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->warp_extend_cdf, ctx_tile->warp_extend_cdf, 2);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->bawp_cdf, ctx_tile->bawp_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->explicit_bawp_cdf, ctx_tile->explicit_bawp_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->explicit_bawp_scale_cdf, ctx_tile->explicit_bawp_scale_cdf, EXPLICIT_BAWP_SCALE_CNT);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->tip_cdf, ctx_tile->tip_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->tip_pred_mode_cdf, ctx_tile->tip_pred_mode_cdf, TIP_PRED_MODES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->identity_row_cdf_y, ctx_tile->identity_row_cdf_y, 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->identity_row_cdf_uv, ctx_tile->identity_row_cdf_uv, 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cfl_cdf, ctx_tile->cfl_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->palette_y_size_cdf, ctx_tile->palette_y_size_cdf, PALETTE_SIZES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->palette_uv_size_cdf, ctx_tile->palette_uv_size_cdf, PALETTE_SIZES);
+
+    for (int j = 0; j < PALETTE_SIZES; j++) {
+        int nsymbs = j + PALETTE_MIN_SIZE;
+        CUMULATIVE_AVG_CDF_STRIDE(ctx_ptr->palette_y_color_index_cdf[j],
+                                  ctx_tile->palette_y_color_index_cdf[j],
+                                  nsymbs,
+                                  CDF_SIZE(PALETTE_COLORS));
+    }
+    CUMULATIVE_AVG_CDF(ctx_ptr->palette_y_mode_cdf, ctx_tile->palette_y_mode_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->palette_uv_mode_cdf, ctx_tile->palette_uv_mode_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->comp_inter_cdf, ctx_tile->comp_inter_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->single_ref_cdf, ctx_tile->single_ref_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->comp_ref0_cdf, ctx_tile->comp_ref0_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->comp_ref1_cdf, ctx_tile->comp_ref1_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->txfm_do_partition_cdf, ctx_tile->txfm_do_partition_cdf, 2);
+    CUMULATIVE_AVG_CDF(
+        ctx_ptr->txfm_4way_partition_type_cdf, ctx_tile->txfm_4way_partition_type_cdf, TX_PARTITION_TYPE_NUM);
+    CUMULATIVE_AVG_CDF(ctx_ptr->txfm_2or3_way_partition_type_cdf, ctx_tile->txfm_2or3_way_partition_type_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->lossless_tx_size_cdf, ctx_tile->lossless_tx_size_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->lossless_inter_tx_type_cdf, ctx_tile->lossless_inter_tx_type_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->comp_group_idx_cdf, ctx_tile->comp_group_idx_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->bru_mode_cdf, ctx_tile->bru_mode_cdf, 3);
+    CUMULATIVE_AVG_CDF(ctx_ptr->skip_mode_cdfs, ctx_tile->skip_mode_cdfs, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->skip_txfm_cdfs, ctx_tile->skip_txfm_cdfs, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->intra_inter_cdf, ctx_tile->intra_inter_cdf, 2);
+    cumulative_avg_nmv(&ctx_ptr->nmvc, &ctx_tile->nmvc, total_tiles_log2);
+    cumulative_avg_nmv(&ctx_ptr->ndvc, &ctx_tile->ndvc, total_tiles_log2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->intrabc_cdf, ctx_tile->intrabc_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->intrabc_mode_cdf, ctx_tile->intrabc_mode_cdf, 2);
+    CUMULATIVE_AVG_CDF(
+        ctx_ptr->intrabc_bv_precision_cdf, ctx_tile->intrabc_bv_precision_cdf, NUM_ALLOWED_BV_PRECISIONS);
+    CUMULATIVE_AVG_CDF(ctx_ptr->morph_pred_cdf, ctx_tile->morph_pred_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->seg.pred_cdf, ctx_tile->seg.pred_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->seg.tree_cdf, ctx_tile->seg.tree_cdf, MAX_SEGMENTS_8);
+    CUMULATIVE_AVG_CDF(ctx_ptr->seg.tree_cdf1, ctx_tile->seg.tree_cdf1, MAX_SEGMENTS_8);
+    CUMULATIVE_AVG_CDF(ctx_ptr->seg.spatial_pred_seg_cdf, ctx_tile->seg.spatial_pred_seg_cdf, MAX_SEGMENTS_8);
+    CUMULATIVE_AVG_CDF(ctx_ptr->seg.spatial_pred_seg_cdf1, ctx_tile->seg.spatial_pred_seg_cdf1, MAX_SEGMENTS_8);
+    CUMULATIVE_AVG_CDF(ctx_ptr->seg.seg_id_ext_flag_cdf, ctx_tile->seg.seg_id_ext_flag_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->switchable_flex_restore_cdf, ctx_tile->switchable_flex_restore_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->ccso_cdf, ctx_tile->ccso_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cdef_strength_index0_cdf, ctx_tile->cdef_strength_index0_cdf, 2);
+    for (int j = 0; j < CDEF_STRENGTHS_NUM - 1; j++) {
+        CUMULATIVE_AVG_CDF_STRIDE(ctx_ptr->cdef_cdf[j], ctx_tile->cdef_cdf[j], j + 2, CDF_SIZE(CDEF_STRENGTHS_NUM));
+    }
+    CUMULATIVE_AVG_CDF(ctx_ptr->gdf_cdf, ctx_tile->gdf_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wienerns_restore_cdf, ctx_tile->wienerns_restore_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wienerns_length_cdf, ctx_tile->wienerns_length_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wienerns_uv_sym_cdf, ctx_tile->wienerns_uv_sym_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->wienerns_4part_cdf, ctx_tile->wienerns_4part_cdf, 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->pc_wiener_restore_cdf, ctx_tile->pc_wiener_restore_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->fsc_mode_cdf, ctx_tile->fsc_mode_cdf, FSC_MODES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->mrl_index_cdf, ctx_tile->mrl_index_cdf, MRL_LINE_NUMBER);
+    CUMULATIVE_AVG_CDF(ctx_ptr->multi_line_mrl_cdf, ctx_tile->multi_line_mrl_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->dpcm_cdf, ctx_tile->dpcm_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->dpcm_vert_horz_cdf, ctx_tile->dpcm_vert_horz_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->dpcm_uv_cdf, ctx_tile->dpcm_uv_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->dpcm_uv_vert_horz_cdf, ctx_tile->dpcm_uv_vert_horz_cdf, 2);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->filter_dir_cdf, ctx_tile->filter_dir_cdf, MHCCP_MODE_NUM);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cfl_mhccp_cdf, ctx_tile->cfl_mhccp_cdf, CFL_MHCCP_SWITCH_NUM);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cfl_index_cdf, ctx_tile->cfl_index_cdf, CFL_TYPE_COUNT - 1);
+    CUMULATIVE_AVG_CDF(ctx_ptr->y_mode_set_cdf, ctx_tile->y_mode_set_cdf, INTRA_MODE_SETS);
+    CUMULATIVE_AVG_CDF(ctx_ptr->y_mode_idx_cdf, ctx_tile->y_mode_idx_cdf, LUMA_INTRA_MODE_INDEX_COUNT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->y_mode_idx_offset_cdf, ctx_tile->y_mode_idx_offset_cdf, LUMA_INTRA_MODE_OFFSET_COUNT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->uv_mode_cdf, ctx_tile->uv_mode_cdf, CHROMA_INTRA_MODE_INDEX_COUNT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->region_type_cdf, ctx_tile->region_type_cdf, REGION_TYPES);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->do_split_cdf, ctx_tile->do_split_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->do_square_split_cdf, ctx_tile->do_square_split_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->rect_type_cdf, ctx_tile->rect_type_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->do_ext_partition_cdf, ctx_tile->do_ext_partition_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->do_uneven_4way_partition_cdf, ctx_tile->do_uneven_4way_partition_cdf, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->switchable_interp_cdf, ctx_tile->switchable_interp_cdf, SWITCHABLE_FILTERS);
+    CUMULATIVE_AVG_CDF(ctx_ptr->delta_q_cdf, ctx_tile->delta_q_cdf, DELTA_Q_PROBS + 1);
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_ext_tx_short_side_cdf, ctx_tile->inter_ext_tx_short_side_cdf, 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->intra_ext_tx_short_side_cdf, ctx_tile->intra_ext_tx_short_side_cdf, 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->tx_ext_32_cdf, ctx_tile->tx_ext_32_cdf, 2);
+    CUMULATIVE_AVG_CDF_STRIDE(
+        ctx_ptr->intra_ext_tx_cdf[1], ctx_tile->intra_ext_tx_cdf[1], INTRA_TX_SET1, CDF_SIZE(TX_TYPES));
+    CUMULATIVE_AVG_CDF_STRIDE(
+        ctx_ptr->intra_ext_tx_cdf[2], ctx_tile->intra_ext_tx_cdf[2], INTRA_TX_SET2, CDF_SIZE(TX_TYPES));
+    CUMULATIVE_AVG_CDF_STRIDE(
+        ctx_ptr->inter_ext_tx_cdf[1], ctx_tile->inter_ext_tx_cdf[1], INTER_TX_SET1, CDF_SIZE(TX_TYPES));
+    CUMULATIVE_AVG_CDF_STRIDE(
+        ctx_ptr->inter_ext_tx_cdf[2], ctx_tile->inter_ext_tx_cdf[2], INTER_TX_SET2, CDF_SIZE(TX_TYPES));
+    CUMULATIVE_AVG_CDF_STRIDE(
+        ctx_ptr->inter_ext_tx_cdf[3], ctx_tile->inter_ext_tx_cdf[3], INTER_TX_SET3, CDF_SIZE(TX_TYPES));
+    CUMULATIVE_AVG_CDF_STRIDE(
+        ctx_ptr->inter_ext_tx_cdf[4], ctx_tile->inter_ext_tx_cdf[4], INTER_TX_SET4, CDF_SIZE(TX_TYPES));
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_tx_type_set, ctx_tile->inter_tx_type_set, 2);
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_tx_type_idx, ctx_tile->inter_tx_type_idx, INTER_TX_TYPE_INDEX_COUNT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_tx_type_offset_1, ctx_tile->inter_tx_type_offset_1, INTER_TX_TYPE_OFFSET1_COUNT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->inter_tx_type_offset_2, ctx_tile->inter_tx_type_offset_2, INTER_TX_TYPE_OFFSET2_COUNT);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cfl_sign_cdf, ctx_tile->cfl_sign_cdf, CFL_JOINT_SIGNS);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cfl_alpha_cdf, ctx_tile->cfl_alpha_cdf, CFL_ALPHABET_SIZE);
+    CUMULATIVE_AVG_CDF(ctx_ptr->stx_cdf, ctx_tile->stx_cdf, STX_TYPES);
+    CUMULATIVE_AVG_CDF(ctx_ptr->most_probable_stx_set_cdf, ctx_tile->most_probable_stx_set_cdf, IST_SET_SIZE);
+    CUMULATIVE_AVG_CDF(ctx_ptr->most_probable_stx_set_cdf_ADST_ADST,
+                       ctx_tile->most_probable_stx_set_cdf_ADST_ADST,
+                       IST_REDUCED_SET_SIZE);
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->pb_mv_mpp_flag_cdf, ctx_tile->pb_mv_mpp_flag_cdf, 2);
+    for (int p = MV_PRECISION_HALF_PEL; p < NUM_MV_PRECISIONS; ++p) {
+        int                  mb_precision_set = (p == MV_PRECISION_QTR_PEL);
+        const PRECISION_SET* precision_def    = &av2_mv_precision_sets[mb_precision_set];
+        int                  num_precisions   = precision_def->num_precisions;
+        for (int j = 0; j < MV_PREC_DOWN_CONTEXTS; ++j) {
+            CUMULATIVE_AVG_CDF_STRIDE(ctx_ptr->pb_mv_precision_cdf[j][p - MV_PRECISION_HALF_PEL],
+                                      ctx_tile->pb_mv_precision_cdf[j][p - MV_PRECISION_HALF_PEL],
+                                      num_precisions - 1,
+                                      CDF_SIZE(FLEX_MV_COSTS_SIZE));
+        }
+    }
+
+    CUMULATIVE_AVG_CDF(ctx_ptr->coeff_base_ph_cdf, ctx_tile->coeff_base_ph_cdf, 4);
+    CUMULATIVE_AVG_CDF(ctx_ptr->cctx_type_cdf, ctx_tile->cctx_type_cdf, CCTX_TYPES);
+}
+
 static void avg_cdf_symbol(avm_cdf_prob* cdf_ptr_left, avm_cdf_prob* cdf_ptr_tr, int num_cdfs, int cdf_stride,
                            int nsymbs, int wt_left, int wt_tr, unsigned int offset, unsigned int shift) {
     for (int i = 0; i < num_cdfs; i++) {

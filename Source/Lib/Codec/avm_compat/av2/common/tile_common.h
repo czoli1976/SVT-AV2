@@ -80,8 +80,11 @@ AV2PixelRect av2_get_tile_rect(const TileInfo* tile_info, const struct AV2Common
 //     16, 16, 32, 32, 32, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0 },  // 22-30 reserved
 // };
 // void av2_get_uniform_tile_size(const struct AV2Common *cm, int *w, int *h);
-void av2_get_tile_limits(struct CommonTileParams* tiles, int mi_rows, int mi_cols, int mib_size_log2);
-void av2_get_seq_tile_limits(struct TileInfoSyntax* tiles, int frame_height, int frame_width, int mib_size_log2);
+void av2_get_tile_limits(struct CommonTileParams* tiles, int mi_rows, int mi_cols, int mib_size_log2,
+                         int seq_mib_size_log2);
+// Set the limits and the uniform tile layout closest to the requested log2 of the tile columns and rows
+void svt_av2_set_uniform_tiles(struct CommonTileParams* tiles, int mi_rows, int mi_cols, int mib_size_log2,
+                               int seq_mib_size_log2, int log2_cols, int log2_rows);
 
 void av2_calculate_tile_cols(struct CommonTileParams* tiles);
 AV2_LEVEL av2_single_tile_level(AV2_LEVEL level, int tier, int width, int height, int mib_size_log2);
