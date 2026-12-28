@@ -895,6 +895,8 @@ RTCD_EXTERN void (*svt_av2_average_conv)(uint8_t* dst, int dst_stride, const uin
 
 void fwd_stxfm_c(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx, const int size,
                  const int bd);
+void fwd_stxfm_neon(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx, const int size,
+                    const int bd);
 void fwd_stxfm_sse4_1(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx,
                       const int size, const int bd);
 void fwd_stxfm_avx2(tran_low_t* src, tran_low_t* dst, const PREDICTION_MODE mode, const uint8_t stx_idx, const int size,

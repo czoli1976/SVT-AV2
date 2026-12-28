@@ -2327,11 +2327,11 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
 
     SET_NEON(av2_txb_init_levels, av2_txb_init_levels_c, av2_txb_init_levels_neon);
     SET_NEON(av2_txb_init_levels_signs, av2_txb_init_levels_signs_c, av2_txb_init_levels_signs_neon);
-    SET_ONLY_C(av2_get_nz_map_contexts, av2_get_nz_map_contexts_c);
+    SET_NEON(av2_get_nz_map_contexts, av2_get_nz_map_contexts_c, av2_get_nz_map_contexts_neon);
 
     SET_ONLY_C(av2_lossless_fwd_idtx, av2_lossless_fwd_idtx_c);
     SET_NEON_NEON_RDM(fwd_txfm, fwd_txfm_c, fwd_txfm_neon, fwd_txfm_neon_rdm);
-    SET_ONLY_C(fwd_stxfm, fwd_stxfm_c);
+    SET_NEON(fwd_stxfm, fwd_stxfm_c, fwd_stxfm_neon);
     SET_ONLY_C(av2_highbd_inv_txfm_add, av2_highbd_inv_txfm_add_c);
     SET_ONLY_C(av2_lossless_inv_idtx_add, av2_lossless_inv_idtx_add_c);
     SET_NEON(svt_av2_average_pred, svt_av2_average_pred_c, svt_av2_average_pred_neon);

@@ -1802,8 +1802,8 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             av2_zero(ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank);
                         } else {
                             //this update is needed only when mult=threading is ON
-                            ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank     = pcs->ref_mv_bank_array[sb_index - 1];
-                            ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank = pcs->warp_param_bank_array[sb_index - 1];
+                            av2_copy_ref_mv_bank(&ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank, &pcs->ref_mv_bank_array[sb_index - 1]);
+                            av2_copy_warp_param_bank(&ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank, &pcs->warp_param_bank_array[sb_index - 1]);
                         }
 
                         av2_tile_init(&ed_ctx->md_ctx->av2x->e_mbd.tile, pcs->ppcs->av2_cm, 0, 0);
@@ -1903,8 +1903,8 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                 av2_zero(md_ctx->av2x->e_mbd.ref_mv_bank);
                                 av2_zero(md_ctx->av2x->e_mbd.warp_param_bank);
                             } else {
-                                md_ctx->av2x->e_mbd.ref_mv_bank     = pcs->ref_mv_bank_array[sb_index - 1];
-                                md_ctx->av2x->e_mbd.warp_param_bank = pcs->warp_param_bank_array[sb_index - 1];
+                                av2_copy_ref_mv_bank(&md_ctx->av2x->e_mbd.ref_mv_bank, &pcs->ref_mv_bank_array[sb_index - 1]);
+                                av2_copy_warp_param_bank(&md_ctx->av2x->e_mbd.warp_param_bank, &pcs->warp_param_bank_array[sb_index - 1]);
                             }
                             av2_reset_refmv_bank(pcs->ppcs->av2_cm,
                                                  &md_ctx->av2x->e_mbd,
@@ -2014,8 +2014,8 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                               md_ctx->sb_origin_x >> 2);
                             md_ctx->av2x->e_mbd.tree_type = SHARED_PART;
                         }
-                        pcs->ref_mv_bank_array[sb_index]     = ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank;
-                        pcs->warp_param_bank_array[sb_index] = ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank;
+                        av2_copy_ref_mv_bank(&pcs->ref_mv_bank_array[sb_index], &ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank);
+                        av2_copy_warp_param_bank(&pcs->warp_param_bank_array[sb_index], &ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank);
                         // Free the BlkStruct(s) allocated on the fly during MD for this SB (and their
                         // sub-fields, e.g. MD palette info buffer) along with the pc_tree itself; the
                         // data is no longer needed once the SB has been encoded.
