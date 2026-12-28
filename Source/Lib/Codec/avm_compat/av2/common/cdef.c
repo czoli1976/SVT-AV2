@@ -154,7 +154,27 @@ static INLINE void cdef_filter_fb(CdefBlockInfo* const fb_info, int plane) {
                        fb_info->level,
                        fb_info->sec_strength,
                        fb_info->damping,
-                       fb_info->coeff_shift);
+                       fb_info->coeff_shift,
+                       fb_info->dir_known);
+}
+
+// Take the directions of the filter block from the strength search, if it has them all
+static int load_known_dirs(const CdefInfo* const cdef_info, CdefBlockInfo* const fb_info, int fbc, int fbr) {
+    if (!cdef_info->dir_map) {
+        return 0;
+    }
+    const int offset = (fbr * cdef_info->dir_map_stride + fbc) * (MI_SIZE_64X64 >> 1);
+    for (int bi = 0; bi < fb_info->cdef_count; bi++) {
+        const int by  = fb_info->dlist[bi].by;
+        const int bx  = fb_info->dlist[bi].bx;
+        const int pos = offset + by * cdef_info->dir_map_stride + bx;
+        if (cdef_info->dir_map[pos] == CDEF_DIR_UNKNOWN) {
+            return 0;
+        }
+        fb_info->dir[by][bx] = cdef_info->dir_map[pos];
+        fb_info->var[by][bx] = cdef_info->var_map[pos];
+    }
+    return 1;
 }
 
 // Prepares intermediate buffers used in CDEF for a filter block.
@@ -372,10 +392,12 @@ static void cdef_fb_col(AV2_COMMON* const cm, MACROBLOCKD* const xd, CdefBlockIn
         return;
     }
 
+    fb_info->dir_known = load_known_dirs(cdef_info, fb_info, fbc, fbr);
+
     for (int plane = 0; plane < num_planes; plane++) {
         // Do not skip cdef filtering for luma plane as filter direction is
-        // computed based on luma.
-        if (plane && is_zero_level[get_plane_type(plane)]) {
+        // computed based on luma, unless it is known already.
+        if ((plane || fb_info->dir_known) && is_zero_level[get_plane_type(plane)]) {
             cdef_left[plane] = 0;
             continue;
         }

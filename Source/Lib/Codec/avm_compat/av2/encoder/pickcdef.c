@@ -402,13 +402,14 @@ static AVM_INLINE int get_cdef_context(const AV2_COMMON* const cm, int cur_cdef_
     }
 }
 
+// The strength is only read at the top-left corner of each 64x64
 static AVM_INLINE void reset_frame_mi_cdef_strength(AV2_COMMON* cm) {
     CommonModeInfoParams* const mi_params = &cm->mi_params;
     const int                   mi_rows   = mi_params->mi_rows;
     const int                   mi_cols   = mi_params->mi_cols;
     const int                   mi_stride = mi_params->mi_stride;
-    for (int mi_row = 0; mi_row < mi_rows; mi_row++) {
-        for (int mi_col = 0; mi_col < mi_cols; mi_col++) {
+    for (int mi_row = 0; mi_row < mi_rows; mi_row += MI_SIZE_64X64) {
+        for (int mi_col = 0; mi_col < mi_cols; mi_col += MI_SIZE_64X64) {
             const int           grid_idx = mi_row * mi_stride + mi_col;
             MB_MODE_INFO* const mbmi     = mi_params->mi_grid_base[grid_idx];
             mbmi->cdef_strength          = -1;
@@ -606,7 +607,8 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
                                            pri_strength,
                                            sec_strength + (sec_strength == 3),
                                            damping,
-                                           coeff_shift);
+                                           coeff_shift,
+                                           0);
                         curr_mse = compute_cdef_dist_fn(ref_buffer[pli],
                                                         ref_stride[pli],
                                                         tmp_dst,
@@ -623,6 +625,18 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
                         mse[pli][fb][gi] = curr_mse;
                     } else {
                         mse[1][fb][gi] += curr_mse;
+                    }
+                }
+                // Keep the directions for av2_cdef_fb_row(). Chroma may change them below
+                const CdefInfo* const cdef_info = &cm->cdef_info;
+                if (pli == 0 && dirinit && cdef_info->dir_map) {
+                    const int offset = (fbr * cdef_info->dir_map_stride + fbc) * (MI_SIZE_64X64 >> 1);
+                    for (int bi = 0; bi < cdef_count; bi++) {
+                        const int by            = dlist[bi].by;
+                        const int bx            = dlist[bi].bx;
+                        const int pos           = offset + by * cdef_info->dir_map_stride + bx;
+                        cdef_info->dir_map[pos] = (uint8_t)dir[by][bx];
+                        cdef_info->var_map[pos] = var[by][bx];
                     }
                 }
             }
@@ -816,8 +830,8 @@ void av2_cdef_finish(AV2_COMMON* cm, CDEF_PICK_METHOD pick_method, int rdmult, C
                     const int x_inside_boundary = AVMMIN(bw, mi_params->mi_cols - mi_col);
                     const int y_inside_boundary = AVMMIN(bh, mi_params->mi_rows - mi_row);
                     int       idx               = mi_params->mi_stride;
-                    for (int y = 0; y < y_inside_boundary; ++y) {
-                        for (int x = 0; x < x_inside_boundary; ++x) {
+                    for (int y = 0; y < y_inside_boundary; y += MI_SIZE_64X64) {
+                        for (int x = 0; x < x_inside_boundary; x += MI_SIZE_64X64) {
                             mi_params->mi_grid_base[sb_index[count_idx] + y * idx + x]->cdef_strength = best_gi;
                         }
                     }
@@ -911,8 +925,8 @@ void av2_cdef_finish(AV2_COMMON* cm, CDEF_PICK_METHOD pick_method, int rdmult, C
         int        mi_col  = sb_index[i] % mi_params->mi_stride;
         int        nhb     = AVMMIN(AVMMAX(bw, MI_SIZE_64X64), mi_params->mi_cols - mi_col);
         int        nvb     = AVMMIN(AVMMAX(bh, MI_SIZE_64X64), mi_params->mi_rows - mi_row);
-        for (int j = 0; j < nvb; j++) {
-            for (int k = 0; k < nhb; k++) {
+        for (int j = 0; j < nvb; j += MI_SIZE_64X64) {
+            for (int k = 0; k < nhb; k += MI_SIZE_64X64) {
                 const int grid_idx                               = get_mi_grid_idx(mi_params, mi_row + j, mi_col + k);
                 mi_params->mi_grid_base[grid_idx]->cdef_strength = best_gi;
             }
