@@ -225,6 +225,11 @@ typedef struct PictureControlSet {
     uint16_t*    dlf_shadow_recon[3];
     uint16_t*    dlf_shadow_src[3];
     uint16_t*    dlf_shadow_bak[3];
+    // DLF on several threads: next superblock row (vertical edges) or column (horizontal edges), under
+    // cdef_search_mutex, and the semaphore that each helper task posts when it is done
+    bool   dlf_horz_pass;
+    int    dlf_next_unit;
+    Handle dlf_task_done;
     uint16_t*    lr_shadow_recon[3];
     uint16_t*    lr_shadow_src[3];
 
