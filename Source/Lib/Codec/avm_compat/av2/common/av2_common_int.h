@@ -632,6 +632,11 @@ typedef struct {
   int cdef_frame_enable;
   //! Number of CDEF strength values in bits
   int cdef_bits;
+  //! Directions and variances of the 8x8 luma blocks known from the strength
+  //! search (direction CDEF_DIR_UNKNOWN for the others), NULL if there are none
+  uint8_t *dir_map;
+  int *var_map;
+  int dir_map_stride;
   //! Number of rows in the frame in 4 pixel
   int allocated_mi_rows;
   //! Number of CDEF workers

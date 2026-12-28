@@ -94,6 +94,19 @@ void svt_aom_cdef_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs)
         cdef_load_plane(pcs->cdef_shadow_recon[pli], stride, height, recon_pic, pli, is_16bit);
         cdef_load_plane(pcs->cdef_shadow_src[pli], stride, height, input_pic, pli, is_16bit);
     }
+
+    // The 8x8 blocks of whole 64x64 blocks
+    CdefInfo* const cdef_info = &av2cm->cdef_info;
+    cdef_info->dir_map_stride = ALIGN_POWER_OF_TWO(mi_cols, 4) >> 1;
+    const size_t map_size     = (size_t)cdef_info->dir_map_stride * (ALIGN_POWER_OF_TWO(mi_rows, 4) >> 1);
+    SVT_MALLOC_NO_CHECK(cdef_info->dir_map, map_size);
+    SVT_MALLOC_NO_CHECK(cdef_info->var_map, map_size * sizeof(*cdef_info->var_map));
+    if (cdef_info->dir_map && cdef_info->var_map) {
+        memset(cdef_info->dir_map, CDEF_DIR_UNKNOWN, map_size);
+    } else {
+        SVT_FREE(cdef_info->dir_map);
+        SVT_FREE(cdef_info->var_map);
+    }
 }
 
 void svt_aom_cdef_free_shadows(PictureControlSet* pcs) {
@@ -101,6 +114,8 @@ void svt_aom_cdef_free_shadows(PictureControlSet* pcs) {
         SVT_FREE(pcs->cdef_shadow_recon[pli]);
         SVT_FREE(pcs->cdef_shadow_src[pli]);
     }
+    SVT_FREE(pcs->ppcs->av2_cm->cdef_info.dir_map);
+    SVT_FREE(pcs->ppcs->av2_cm->cdef_info.var_map);
 }
 
 // Per-thread block context (xd)
