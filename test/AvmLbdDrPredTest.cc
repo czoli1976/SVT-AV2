@@ -14,7 +14,7 @@
  * @file AvmLbdDrPredTest.cc
  *
  * @brief Unit test for the 8-bit AV2 IDIF directional intra predictors:
- * - av2_dr_prediction_z{1, 2, 3}_idif_{c, avx2}
+ * - av2_dr_prediction_z{1, 2, 3}_idif_{c, avx2, neon}
  *
  * Test strategy:
  * The 8-bit predictor must produce exactly the samples of its
@@ -118,9 +118,28 @@ class AvmLbdDrPredTest : public ::testing::TestWithParam<AvmLbdDrPredParam> {
         memset(left8_, left_val, sizeof(left8_));
     }
 
+    // Repeats the last neighbours, as the caller of the predictors does
+    void extend_neighbours(int mrl_index) {
+        uint8_t *const above = above8_ + kNbrOffset;
+        uint8_t *const left = left8_ + kNbrOffset;
+        if (zone_ == 2) {
+            above[-2 - mrl_index] = above[-1 - mrl_index];
+            left[-2 - mrl_index] = left[-1 - mrl_index];
+            if (mrl_index == 0) {
+                above[width_] = above[width_ - 1];
+                left[height_] = left[height_ - 1];
+            }
+        } else {
+            const int last = width_ + height_ - 1 + 2 * mrl_index;
+            above[last + 1] = above[last + 2] = above[last];
+            left[last + 1] = left[last + 2] = left[last];
+        }
+    }
+
     void check(int angle, int mrl_index) {
         int dx, dy;
         zone_dx_dy(zone_, angle, &dx, &dy);
+        extend_neighbours(mrl_index);
         for (int i = 0; i < kNbrSize; ++i) {
             above16_[i] = above8_[i];
             left16_[i] = left8_[i];
@@ -230,6 +249,17 @@ INSTANTIATE_TEST_SUITE_P(
                                av2_dr_prediction_z2_idif_c),
                       DR_SIZES(DR_PARAM, 3, av2_highbd_dr_prediction_z3_idif_c,
                                av2_dr_prediction_z3_idif_c)));
+
+#ifdef ARCH_AARCH64
+INSTANTIATE_TEST_SUITE_P(
+    NEON, AvmLbdDrPredTest,
+    ::testing::Values(DR_SIZES(DR_PARAM, 1, av2_highbd_dr_prediction_z1_idif_c,
+                               av2_dr_prediction_z1_idif_neon),
+                      DR_SIZES(DR_PARAM, 2, av2_highbd_dr_prediction_z2_idif_c,
+                               av2_dr_prediction_z2_idif_neon),
+                      DR_SIZES(DR_PARAM, 3, av2_highbd_dr_prediction_z3_idif_c,
+                               av2_dr_prediction_z3_idif_neon)));
+#endif  // ARCH_AARCH64
 
 #ifdef ARCH_X86_64
 INSTANTIATE_TEST_SUITE_P(
