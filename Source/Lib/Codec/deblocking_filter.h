@@ -32,7 +32,16 @@ struct macroblockd* svt_aom_dlf_xd_alloc(void);
 void                svt_aom_dlf_xd_free(struct macroblockd* xd);
 
 void svt_av2_dlf_search(PictureControlSet* pcs, struct macroblockd* xd);
-void svt_av2_dlf_frame(struct SequenceControlSet* scs, PictureControlSet* pcs, struct macroblockd* xd);
+
+// Superblock rows (vertical edges) or columns (horizontal edges) of the current pass
+int svt_av2_dlf_sb_units(const PictureControlSet* pcs);
+// Filter the units of the current pass that no other thread has taken yet
+void svt_av2_dlf_units(PictureControlSet* pcs, struct macroblockd* xd);
+// Runs svt_av2_dlf_units() on several threads and returns when all units are filtered
+typedef SvtErrorType (*DlfRunPass)(PictureControlSet* pcs, void* run_ctx);
+// run_pass NULL: filter on the calling thread
+SvtErrorType svt_av2_dlf_frame(struct SequenceControlSet* scs, PictureControlSet* pcs, struct macroblockd* xd,
+                               DlfRunPass run_pass, void* run_ctx);
 
 // Luma deblocking state for the MD trial deblock (partition search); svt_av2_dlf_search() resets it later.
 void svt_av2_dlf_init_for_md(PictureControlSet* pcs);

@@ -1092,6 +1092,38 @@ static void loop_filter_rows(YV12_BUFFER_CONFIG* frame_buffer, AV2_COMMON* cm, M
     }
 }
 
+// Is any edge of the plane filtered (same rules as loop_filter_rows())
+static bool plane_filtered(const struct loopfilter* lf, int plane) {
+    return (lf->apply_deblocking_filter[0] || lf->apply_deblocking_filter[1]) &&
+        (plane == 0 || (plane == 1 ? lf->apply_deblocking_filter_u : lf->apply_deblocking_filter_v));
+}
+
+void av2_loop_filter_vert_sb_row(YV12_BUFFER_CONFIG* frame, AV2_COMMON* cm, MACROBLOCKD* xd, int num_planes,
+                                 int mi_row) {
+    for (int plane = 0; plane < num_planes; plane++) {
+        if (!plane_filtered(&cm->lf, plane)) {
+            continue;
+        }
+        for (int mi_col = 0; mi_col < cm->mi_params.mi_cols; mi_col += cm->mib_size) {
+            av2_setup_dst_planes(xd->plane, frame, mi_row, mi_col, plane, plane + 1, NULL);
+            av2_filter_block_plane_vert(cm, xd, plane, &xd->plane[plane], mi_row, mi_col, 0, BLOCK_INVALID);
+        }
+    }
+}
+
+void av2_loop_filter_horz_sb_col(YV12_BUFFER_CONFIG* frame, AV2_COMMON* cm, MACROBLOCKD* xd, int num_planes,
+                                 int mi_col) {
+    for (int plane = 0; plane < num_planes; plane++) {
+        if (!plane_filtered(&cm->lf, plane)) {
+            continue;
+        }
+        for (int mi_row = 0; mi_row < cm->mi_params.mi_rows; mi_row += cm->mib_size) {
+            av2_setup_dst_planes(xd->plane, frame, mi_row, mi_col, plane, plane + 1, NULL);
+            av2_filter_block_plane_horz(cm, xd, plane, &xd->plane[plane], mi_row, mi_col, 0, BLOCK_INVALID);
+        }
+    }
+}
+
 void av2_loop_filter_frame(YV12_BUFFER_CONFIG* frame, AV2_COMMON* cm, MACROBLOCKD* xd, int plane_start, int plane_end,
                            int partial_frame) {
     if (cm->bridge_frame_info.is_bridge_frame) {

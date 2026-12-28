@@ -15,6 +15,8 @@
 #include "definitions.h"
 #include "enc_handle.h"
 #include "cdef_process.h"
+#include "deblocking_filter.h"
+#include "dlf_process.h"
 #include "enc_dec_results.h"
 #include "svt_threads.h"
 #include "reference_object.h"
@@ -107,6 +109,15 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
         pcs                           = (PictureControlSet*)dlf_results->pcs_wrapper->object_ptr;
         PictureParentControlSet* ppcs = pcs->ppcs;
         scs                           = pcs->scs;
+
+        // A share of the deblocking, that runs before the CDEF stage of the picture
+        if (dlf_results->segment_index == DLF_FILTER_TASK) {
+            Handle task_done = pcs->dlf_task_done;
+            svt_av2_dlf_units(pcs, context_ptr->cdef_xd);
+            svt_release_object(dlf_results_wrapper);
+            svt_post_semaphore(task_done);
+            return SVT_ErrorNone;
+        }
 
         const uint32_t rest_segment_count = scs->rest_segment_column_count * scs->rest_segment_row_count;
 #if CONFIG_SINGLE_THREAD_KERNEL

@@ -92,11 +92,15 @@ void svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs) 
         int stride, height;
         dlf_plane_dims(av2cm, pli, mi_cols, mi_rows, &stride, &height);
         const size_t sz = sizeof(uint16_t) * (size_t)stride * (height + DLF_SHADOW_PAD); // bottom padding
+        SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_bak[pli], 1, sz);
+        dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, height, recon_pic, pli, is_16bit);
+        // Only the search reads the other two
+        if (ppcs->dlf_ctrls.pick_from_q) {
+            continue;
+        }
         SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_recon[pli], 1, sz);
         SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_src[pli], 1, sz);
-        SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_bak[pli], 1, sz);
         dlf_load_plane(pcs->dlf_shadow_recon[pli], stride, height, recon_pic, pli, is_16bit);
-        dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, height, recon_pic, pli, is_16bit);
         dlf_load_plane(pcs->dlf_shadow_src[pli], stride, height, input_pic, pli, is_16bit);
     }
 }
@@ -185,6 +189,34 @@ void svt_av2_dlf_search(PictureControlSet* pcs, struct macroblockd* xd) {
                           ppcs->dlf_ctrls.pick_from_q);
 }
 
+int svt_av2_dlf_sb_units(const PictureControlSet* pcs) {
+    const AV2_COMMON* const cm = pcs->ppcs->av2_cm;
+    const int               mi = pcs->dlf_horz_pass ? cm->mi_params.mi_cols : cm->mi_params.mi_rows;
+    return (mi + cm->mib_size - 1) / cm->mib_size;
+}
+
+void svt_av2_dlf_units(PictureControlSet* pcs, struct macroblockd* xd) {
+    AV2_COMMON* const  cm         = pcs->ppcs->av2_cm;
+    const int          num_planes = av2_num_planes(cm);
+    const int          units      = svt_av2_dlf_sb_units(pcs);
+    YV12_BUFFER_CONFIG recon16;
+    dlf_wrap_yv12(&recon16, cm, pcs->dlf_shadow_bak, num_planes, cm->mi_params.mi_cols, cm->mi_params.mi_rows);
+    dlf_reset_xd(xd, cm, num_planes);
+    for (;;) {
+        svt_block_on_mutex(pcs->cdef_search_mutex);
+        const int unit = pcs->dlf_next_unit++;
+        svt_release_mutex(pcs->cdef_search_mutex);
+        if (unit >= units) {
+            return;
+        }
+        if (pcs->dlf_horz_pass) {
+            av2_loop_filter_horz_sb_col(&recon16, cm, xd, num_planes, unit * cm->mib_size);
+        } else {
+            av2_loop_filter_vert_sb_row(&recon16, cm, xd, num_planes, unit * cm->mib_size);
+        }
+    }
+}
+
 /*
 Apply the deblocking filter to the reconstructed frame using the per-frame params
 in cm->lf. The filter works on 16-bit samples, so this:
@@ -193,7 +225,8 @@ in cm->lf. The filter works on 16-bit samples, so this:
   3. writes the filtered shadow back to the recon and frees everything.
 No-op when no plane is enabled.
 */
-void svt_av2_dlf_frame(SequenceControlSet* scs, PictureControlSet* pcs, struct macroblockd* xd) {
+SvtErrorType svt_av2_dlf_frame(SequenceControlSet* scs, PictureControlSet* pcs, struct macroblockd* xd,
+                               DlfRunPass run_pass, void* run_ctx) {
     PictureParentControlSet* ppcs     = pcs->ppcs;
     AV2_COMMON*              av2cm    = ppcs->av2_cm;
     struct loopfilter* const lf       = &av2cm->lf;
@@ -201,7 +234,7 @@ void svt_av2_dlf_frame(SequenceControlSet* scs, PictureControlSet* pcs, struct m
 
     if (!(lf->apply_deblocking_filter[0] || lf->apply_deblocking_filter[1] || lf->apply_deblocking_filter_u ||
           lf->apply_deblocking_filter_v)) {
-        return;
+        return SVT_ErrorNone;
     }
 
     PictureBufferDesc* recon_pic;
@@ -219,7 +252,19 @@ void svt_av2_dlf_frame(SequenceControlSet* scs, PictureControlSet* pcs, struct m
     // 2. Reset the block context, then filter the shadow in place.
     dlf_reset_xd(xd, av2cm, num_planes);
 
-    av2_loop_filter_frame(&recon16, av2cm, xd, 0, num_planes, 0);
+    if (run_pass && !av2cm->bridge_frame_info.is_bridge_frame) {
+        av2_loop_filter_frame_init(av2cm, 0, num_planes);
+        for (int pass = 0; pass < 2; pass++) {
+            pcs->dlf_horz_pass     = pass == 1;
+            pcs->dlf_next_unit     = 0;
+            const SvtErrorType err = run_pass(pcs, run_ctx);
+            if (err != SVT_ErrorNone) {
+                return err;
+            }
+        }
+    } else {
+        av2_loop_filter_frame(&recon16, av2cm, xd, 0, num_planes, 0);
+    }
 
     // 3. Write the filtered shadow back to the recon (16->8 uses the SIMD-dispatched kernel).
     for (int pli = 0; pli < num_planes; pli++) {
@@ -238,4 +283,5 @@ void svt_av2_dlf_frame(SequenceControlSet* scs, PictureControlSet* pcs, struct m
             svt_convert_16bit_to_8bit(src16, stride, recon_pic->buffer[pli], rec_stride, store_w, height);
         }
     }
+    return SVT_ErrorNone;
 }
