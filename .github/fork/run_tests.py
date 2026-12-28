@@ -1,7 +1,7 @@
 """Runs a GoogleTest binary in parallel groups. A test that aborts is recorded and the rest of its group goes on.
 
 run_tests.py BINARY KNOWN_FAILURES. Fails if a test fails that KNOWN_FAILURES (one regular expression per line) does not
-list.
+list. SHARD=2/6 in the environment runs the second of six equal parts of the tests.
 """
 import collections
 import concurrent.futures
@@ -57,7 +57,10 @@ def main():
     binary, known_file = os.path.abspath(sys.argv[1]), sys.argv[2]
     with open(known_file) as f:
         known = [line.strip() for line in f if line.strip() and not line.startswith("#")]
-    tests = list_tests(binary)
+    shard, shards = map(int, os.environ.get("SHARD", "1/1").split("/"))
+    if not 1 <= shard <= shards:
+        sys.exit(f"SHARD={shard}/{shards}: no such part")
+    tests = list_tests(binary)[shard - 1 :: shards]
     # Neighbours are often parameters of one slow test: spread them
     count = (len(tests) + GROUP - 1) // GROUP
     groups = [tests[i::count] for i in range(count)]

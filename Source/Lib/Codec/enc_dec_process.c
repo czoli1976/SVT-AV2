@@ -55,6 +55,9 @@ static void update_qindex_for_skipped_sb(PictureControlSet* pcs) {
     const uint32_t              pic_width_in_sb = (uint32_t)DIVIDE_AND_CEIL(pcs->scs->max_input_luma_width,
                                                                             block_size_wide[cm->sb_size]);
 
+    int last_seg_qindex = -1;
+    int qindex_dc[3] = {0}, qindex_ac[3] = {0};
+
     for (int tile_row = 0; tile_row < tiles_info->tile_rows; ++tile_row) {
         for (int tile_col = 0; tile_col < tiles_info->tile_cols; ++tile_col) {
             const int mi_row_end = AOMMIN(tiles_info->tile_row_start_mi[tile_row + 1], mi_params->mi_rows);
@@ -78,14 +81,27 @@ static void update_qindex_for_skipped_sb(PictureControlSet* pcs) {
                     const int sb_mi_row_end = AOMMIN(mi_row + mib_size, mi_row_end);
                     const int sb_mi_col_end = AOMMIN(mi_col + mib_size, mi_col_end);
                     for (int mi_y = mi_row; mi_y < sb_mi_row_end; ++mi_y) {
+                        MB_MODE_INFO** const mi_row_base =
+                            &mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_y, 0)];
                         for (int mi_x = mi_col; mi_x < sb_mi_col_end; ++mi_x) {
-                            MB_MODE_INFO* const mbmi = mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_y, mi_x)];
+                            MB_MODE_INFO** const mi   = mi_row_base + mi_x;
+                            MB_MODE_INFO* const  mbmi = *mi;
+                            // Once per block: its other positions in the superblock share the mode info
+                            if ((mi_x > mi_col && mi[-1] == mbmi) ||
+                                (mi_y > mi_row && mi[-mi_params->mi_stride] == mbmi)) {
+                                continue;
+                            }
 
                             mbmi->current_qindex = current_base_qindex;
 
                             const int seg_qindex = av2_get_qindex(
                                 &cm->seg, mbmi->segment_id, current_base_qindex, cm->seq_params.bit_depth);
-                            get_qindex_with_offsets(cm, seg_qindex, mbmi->final_qindex_dc, mbmi->final_qindex_ac);
+                            if (seg_qindex != last_seg_qindex) {
+                                get_qindex_with_offsets(cm, seg_qindex, qindex_dc, qindex_ac);
+                                last_seg_qindex = seg_qindex;
+                            }
+                            memcpy(mbmi->final_qindex_dc, qindex_dc, sizeof(qindex_dc));
+                            memcpy(mbmi->final_qindex_ac, qindex_ac, sizeof(qindex_ac));
                         }
                     }
                 }
@@ -1552,7 +1568,7 @@ static void assign_ep_neighbor_arrays(PictureControlSet* pcs, EncDecContext* ed_
     const int            mi_row = md_ctx->sb_origin_y >> MI_SIZE_LOG2;
     const uint16_t       tile_i = ed_ctx->tile_index;
 
-    xd->tile_ctx = &pcs->ec_ctx_array[sb_index];
+    xd->tile_ctx = svt_aom_get_sb_ec_ctx(pcs, sb_index);
 
     xd->above_partition_context[/*plane*/ 0] = (PARTITION_CONTEXT*)pcs->ep_partition_context_na[tile_i]->top_array;
     xd->left_partition_context[/*plane*/ 0]  = (PARTITION_CONTEXT*)(pcs->ep_partition_context_na[tile_i]->left_array) +
@@ -1788,8 +1804,8 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             av2_zero(ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank);
                         } else {
                             //this update is needed only when mult=threading is ON
-                            ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank     = pcs->ref_mv_bank_array[sb_index - 1];
-                            ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank = pcs->warp_param_bank_array[sb_index - 1];
+                            av2_copy_ref_mv_bank(&ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank, &pcs->ref_mv_bank_array[sb_index - 1]);
+                            av2_copy_warp_param_bank(&ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank, &pcs->warp_param_bank_array[sb_index - 1]);
                         }
 
                         av2_tile_init(&ed_ctx->md_ctx->av2x->e_mbd.tile,
@@ -1807,12 +1823,10 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                             // sets the SB context from its neighbours
                             update_sb_cdf_and_rate_est(
                                 pcs, ed_ctx, sb_ptr, sb_index, sb_origin_x, sb_origin_y, pic_width_in_sb, sb_size_log2);
-                        } else {
-                            pcs->ec_ctx_array[sb_index] = pcs->md_frame_context;
                         }
                         ed_ctx->md_ctx->md_rate_est_ctx = ed_ctx->md_ctx->rate_est_table;
                         // The context of the SB, which the palette color map costs (av2_cost_color_map()) point into
-                        md_ctx->av2x->e_mbd.tile_ctx = &pcs->ec_ctx_array[sb_index];
+                        md_ctx->av2x->e_mbd.tile_ctx = svt_aom_get_sb_ec_ctx(pcs, sb_index);
 
                         // Configure the SB
                         svt_aom_mode_decision_configure_sb(ed_ctx->md_ctx, pcs, sb_ptr->qindex);
@@ -1899,8 +1913,8 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                 av2_zero(md_ctx->av2x->e_mbd.ref_mv_bank);
                                 av2_zero(md_ctx->av2x->e_mbd.warp_param_bank);
                             } else {
-                                md_ctx->av2x->e_mbd.ref_mv_bank     = pcs->ref_mv_bank_array[sb_index - 1];
-                                md_ctx->av2x->e_mbd.warp_param_bank = pcs->warp_param_bank_array[sb_index - 1];
+                                av2_copy_ref_mv_bank(&md_ctx->av2x->e_mbd.ref_mv_bank, &pcs->ref_mv_bank_array[sb_index - 1]);
+                                av2_copy_warp_param_bank(&md_ctx->av2x->e_mbd.warp_param_bank, &pcs->warp_param_bank_array[sb_index - 1]);
                             }
                             av2_reset_refmv_bank(pcs->ppcs->av2_cm,
                                                  &md_ctx->av2x->e_mbd,
@@ -2010,8 +2024,8 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                               md_ctx->sb_origin_x >> 2);
                             md_ctx->av2x->e_mbd.tree_type = SHARED_PART;
                         }
-                        pcs->ref_mv_bank_array[sb_index]     = ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank;
-                        pcs->warp_param_bank_array[sb_index] = ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank;
+                        av2_copy_ref_mv_bank(&pcs->ref_mv_bank_array[sb_index], &ed_ctx->md_ctx->av2x->e_mbd.ref_mv_bank);
+                        av2_copy_warp_param_bank(&pcs->warp_param_bank_array[sb_index], &ed_ctx->md_ctx->av2x->e_mbd.warp_param_bank);
                         // Free the BlkStruct(s) allocated on the fly during MD for this SB (and their
                         // sub-fields, e.g. MD palette info buffer) along with the pc_tree itself; the
                         // data is no longer needed once the SB has been encoded.

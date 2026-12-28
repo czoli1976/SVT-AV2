@@ -1890,6 +1890,31 @@ typedef struct {
   int wpb_sb_hits;
 } WARP_PARAM_BANK;
 
+// Copies a refmv bank: the entries beyond the count of a list are never read
+static INLINE void av2_copy_ref_mv_bank(REF_MV_BANK *dst, const REF_MV_BANK *src) {
+  memcpy(dst->rmb_count, src->rmb_count, sizeof(dst->rmb_count));
+  memcpy(dst->rmb_start_idx, src->rmb_start_idx, sizeof(dst->rmb_start_idx));
+  for (int i = 0; i < REF_MV_BANK_LIST_NUM; i++) {
+    if (src->rmb_count[i])
+      memcpy(dst->rmb_buffer[i], src->rmb_buffer[i], sizeof(dst->rmb_buffer[i]));
+  }
+  memcpy(dst->rmb_ref_frame, src->rmb_ref_frame, sizeof(dst->rmb_ref_frame));
+  dst->rmb_sb_hits = src->rmb_sb_hits;
+  dst->remain_hits = src->remain_hits;
+  dst->rmb_unit_hits = src->rmb_unit_hits;
+}
+
+// Copies a warp parameter bank: the entries beyond the count of a list are never read
+static INLINE void av2_copy_warp_param_bank(WARP_PARAM_BANK *dst, const WARP_PARAM_BANK *src) {
+  memcpy(dst->wpb_count, src->wpb_count, sizeof(dst->wpb_count));
+  memcpy(dst->wpb_start_idx, src->wpb_start_idx, sizeof(dst->wpb_start_idx));
+  for (int i = 0; i < INTER_REFS_PER_FRAME; i++) {
+    if (src->wpb_count[i])
+      memcpy(dst->wpb_buffer[i], src->wpb_buffer[i], sizeof(dst->wpb_buffer[i]));
+  }
+  dst->wpb_sb_hits = src->wpb_sb_hits;
+}
+
 /*! \brief Variables related to mvp list of skip mode.*/
 typedef struct {
   //! MV list

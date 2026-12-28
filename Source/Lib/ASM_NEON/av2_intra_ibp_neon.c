@@ -35,56 +35,72 @@ static inline uint8x8_t ibp_blend8(uint8x8_t a, uint8x8_t b, uint8x8_t w) {
     return vrshrn_n_u16(acc, IBP_WEIGHT_SHIFT);
 }
 
-static void ibp_span(uint8_t* dst, const uint8_t* second, const uint8_t* w, int bw) {
-    int c = 0;
-    for (; c + 16 <= bw; c += 16) {
-        vst1q_u8(dst + c, ibp_blend16(vld1q_u8(dst + c), vld1q_u8(second + c), vld1q_u8(w + c)));
+// Transposes the 16x16 weights
+static inline void transpose_weights(const uint8_t* src, uint8_t* dst) {
+    uint8x16_t a[16], b[16];
+    for (int i = 0; i < 16; ++i) {
+        a[i] = vld1q_u8(src + 16 * i);
     }
-    if (c + 8 <= bw) {
-        vst1_u8(dst + c, ibp_blend8(vld1_u8(dst + c), vld1_u8(second + c), vld1_u8(w + c)));
-        c += 8;
+    // Four perfect shuffles of the rows
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < 8; ++i) {
+            b[2 * i]     = vzip1q_u8(a[i], a[i + 8]);
+            b[2 * i + 1] = vzip2q_u8(a[i], a[i + 8]);
+        }
+        for (int i = 0; i < 8; ++i) {
+            a[2 * i]     = vzip1q_u8(b[i], b[i + 8]);
+            a[2 * i + 1] = vzip2q_u8(b[i], b[i + 8]);
+        }
     }
-    if (c < bw) {
-        uint32_t da, db, dw;
-        memcpy(&da, dst + c, 4);
-        memcpy(&db, second + c, 4);
-        memcpy(&dw, w + c, 4);
-        const uint8x8_t out  = ibp_blend8(vcreate_u8(da), vcreate_u8(db), vcreate_u8(dw));
-        const uint32_t  bits = (uint32_t)vget_lane_u64(vreinterpret_u64_u8(out), 0);
-        memcpy(dst + c, &bits, 4);
+    for (int i = 0; i < 16; ++i) {
+        vst1q_u8(dst + 16 * i, a[i]);
     }
 }
 
 static void ibp_rows(const uint8_t* plane, int z3, uint8_t* dst, ptrdiff_t stride, uint8_t* second,
                      ptrdiff_t second_stride, int bw, int height) {
-    const int row_shift = height >> (IBP_WEIGHT_SIZE_LOG2 + 1);
-    const int col_shift = bw >> (IBP_WEIGHT_SIZE_LOG2 + 1);
-    const int row_rep   = 1 << row_shift;
-    const int groups    = height >> row_shift;
-    const int nweights  = col_shift ? IBP_WEIGHT_SIZE : bw;
-    uint8_t   raw[16];
-    uint8_t   expanded[64];
+    static const uint8_t ramp[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    const int            row_rep  = 1 << (height >> (IBP_WEIGHT_SIZE_LOG2 + 1));
+    const int            groups   = height / row_rep;
+    uint8_t              transposed[IBP_WEIGHT_SIZE * IBP_WEIGHT_SIZE];
+    if (z3) {
+        transpose_weights(plane, transposed);
+        plane = transposed;
+    }
 
-    for (int g = 0; g < groups; ++g) {
-        if (z3) {
-            for (int i = 0; i < nweights; ++i) {
-                raw[i] = plane[i * IBP_WEIGHT_SIZE + g];
+    if (bw < 16) {
+        for (int g = 0; g < groups; ++g, plane += IBP_WEIGHT_SIZE) {
+            const uint8x8_t w = vld1_u8(plane);
+            for (int r = 0; r < row_rep; ++r, dst += stride, second += second_stride) {
+                if (bw == 8) {
+                    vst1_u8(dst, ibp_blend8(vld1_u8(dst), vld1_u8(second), w));
+                } else {
+                    uint32_t a, b;
+                    memcpy(&a, dst, 4);
+                    memcpy(&b, second, 4);
+                    const uint8x8_t out = ibp_blend8(vcreate_u8(a), vcreate_u8(b), w);
+                    a                   = vget_lane_u32(vreinterpret_u32_u8(out), 0);
+                    memcpy(dst, &a, 4);
+                }
             }
-        } else {
-            memcpy(raw, plane + g * IBP_WEIGHT_SIZE, (size_t)nweights);
         }
-        const uint8_t* wrow = raw;
-        if (col_shift) {
-            const int rep = 1 << col_shift;
-            for (int i = 0; i < IBP_WEIGHT_SIZE; ++i) {
-                memset(expanded + i * rep, raw[i], (size_t)rep);
+        return;
+    }
+
+    // Each weight is used for 1, 2 or 4 columns
+    const int        vecs  = bw / 16;
+    const int        shift = vecs >> 1;
+    const uint8x16_t first = vshlq_u8(vld1q_u8(ramp), vdupq_n_s8((int8_t)-shift));
+    for (int g = 0; g < groups; ++g, plane += IBP_WEIGHT_SIZE) {
+        const uint8x16_t raw = vld1q_u8(plane);
+        uint8x16_t       w[4];
+        for (int v = 0; v < vecs; ++v) {
+            w[v] = vqtbl1q_u8(raw, vaddq_u8(first, vdupq_n_u8((uint8_t)(v * (16 >> shift)))));
+        }
+        for (int r = 0; r < row_rep; ++r, dst += stride, second += second_stride) {
+            for (int v = 0; v < vecs; ++v) {
+                vst1q_u8(dst + 16 * v, ibp_blend16(vld1q_u8(dst + 16 * v), vld1q_u8(second + 16 * v), w[v]));
             }
-            wrow = expanded;
-        }
-        for (int r = 0; r < row_rep; ++r) {
-            ibp_span(dst, second, wrow, bw);
-            dst += stride;
-            second += second_stride;
         }
     }
 }

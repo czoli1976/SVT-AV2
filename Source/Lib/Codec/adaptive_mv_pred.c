@@ -491,7 +491,9 @@ void svt_aom_update_mi_map(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_
 
         const MV_REFERENCE_FRAME rf[2]    = {mbmi->ref_frame[0], mbmi->ref_frame[1]};
         const int8_t             ref_type = rf[0];
-        if (has_second_drl(mbmi)) {
+        if (ctx->pd_pass == PD_PASS_0) {
+            // The block kept no lists, see svt_aom_product_full_mode_decision(): the next block makes its own
+        } else if (has_second_drl(mbmi)) {
             memcpy(xd->ref_mv_stack[rf[0]],
                    blk_ptr->mbmi_ext_frame.ref_mv_stack[0],
                    sizeof(blk_ptr->mbmi_ext_frame.ref_mv_stack[0]));
@@ -530,9 +532,9 @@ void svt_aom_update_mi_map(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_
         if (ctx->bank_id != blk_ptr->initial_bank_id) {
             const BankSave* const save = blk_ptr->initial_bank;
             assert(save && save->filled);
-            xd->ref_mv_bank = save->ref_mv_bank;
+            av2_copy_ref_mv_bank(&xd->ref_mv_bank, &save->ref_mv_bank);
             if (warp_state) {
-                xd->warp_param_bank = save->warp_param_bank;
+                av2_copy_warp_param_bank(&xd->warp_param_bank, &save->warp_param_bank);
             }
         }
         svt_aom_new_bank_id(ctx);

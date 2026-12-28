@@ -408,6 +408,11 @@ typedef struct PictureControlSet {
     uint8_t md_dlk_rd;
 } PictureControlSet;
 
+// CDFs of the SB for the rate estimation: those of the picture, shared by the SBs, if they are not adapted
+static INLINE FRAME_CONTEXT* svt_aom_get_sb_ec_ctx(PictureControlSet* pcs, uint32_t sb_index) {
+    return pcs->cdf_ctrl.enabled ? &pcs->ec_ctx_array[sb_index] : &pcs->md_frame_context;
+}
+
 typedef struct TileGroupInfo {
     uint16_t tile_group_sb_start_x;
     uint16_t tile_group_sb_start_y;

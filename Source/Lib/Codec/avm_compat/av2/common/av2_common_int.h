@@ -632,6 +632,11 @@ typedef struct {
   int cdef_frame_enable;
   //! Number of CDEF strength values in bits
   int cdef_bits;
+  //! Directions and variances of the 8x8 luma blocks known from the strength
+  //! search (direction CDEF_DIR_UNKNOWN for the others), NULL if there are none
+  uint8_t *dir_map;
+  int *var_map;
+  int dir_map_stride;
   //! Number of rows in the frame in 4 pixel
   int allocated_mi_rows;
   //! Number of CDEF workers
@@ -4389,14 +4394,19 @@ static INLINE void set_mi_offsets(const CommonModeInfoParams *const mi_params,
   mi_params->submi_grid_base[mi_grid_idx] =
       &mi_params->mi_alloc_sub[mi_alloc_idx];
   xd->submi = mi_params->submi_grid_base + mi_grid_idx;
+  const int alloc_log2 = mi_size_wide_log2[mi_params->mi_alloc_bsize];
   for (int y = 0; y < y_inside_boundary; y++) {
-   for (int x = 0; x < x_inside_boundary; x++) {
-     if (x == 0 && y == 0) continue;
-      const int mi_alloc_sub_idx =
-          get_alloc_mi_idx(mi_params, mi_row + y, mi_col + x);
-      xd->submi[y * mi_params->mi_stride + x] =
-          &mi_params->mi_alloc_sub[mi_alloc_sub_idx];
-   }
+    SUBMB_INFO **const grid_row = xd->submi + y * mi_params->mi_stride;
+    if (alloc_log2 == 0) {
+      SUBMB_INFO *const alloc_row =
+          &mi_params->mi_alloc_sub[get_alloc_mi_idx(mi_params, mi_row + y, mi_col)];
+      for (int x = 0; x < x_inside_boundary; x++) grid_row[x] = alloc_row + x;
+    } else {
+      for (int x = 0; x < x_inside_boundary; x++) {
+        grid_row[x] = &mi_params->mi_alloc_sub[get_alloc_mi_idx(
+            mi_params, mi_row + y, mi_col + x)];
+      }
+    }
   }
   // 'xd->tx_type_map' should point to an offset in 'mi_params->tx_type_map'.
   if (xd->tree_type != CHROMA_PART) {

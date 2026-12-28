@@ -964,6 +964,22 @@ int av2_find_best_path_c(const struct tcq_node_t *trellis, const int16_t *scan,
   return eob;
 }
 
+// Trellis of a 2D luma block after its first position, and its best path.
+// Returns the eob
+int av2_trellis_search_st8_c(const struct tcq_param_t *p, int first_scan_pos,
+                              struct tcq_ctx_t *tcq_ctx,
+                              struct tcq_node_t *trellis, tran_low_t *qcoeff,
+                              tran_low_t *dqcoeff, int *min_rate,
+                              int64_t *min_cost) {
+  // Process coeffs diagonal-by-diagonal.
+  if (first_scan_pos > 0) {
+    av2_trellis_loop_diagonal_st8(p, first_scan_pos - 1, 0, tcq_ctx, trellis);
+  }
+  return av2_find_best_path(trellis, p->scan, p->dequant, p->iqmatrix,
+                            p->tcoeff, first_scan_pos, p->log_scale, qcoeff,
+                            dqcoeff, min_rate, min_cost);
+}
+
 /*
 Algorithem description:
 Unlike regular scaler quantization, trellis coded quant has dependency on
@@ -1111,7 +1127,6 @@ int av2_trellis_quant(const AV2_COMMON *cm, MACROBLOCK *x, int plane,
 
   // Start of TCQ
   int first_scan_pos = si;
-  int scan_hi = first_scan_pos - 1;
 
   // verify that this is a 2D luma block
   assert(plane == 0 && tx_class == TX_CLASS_2D &&
@@ -1124,18 +1139,11 @@ int av2_trellis_quant(const AV2_COMMON *cm, MACROBLOCK *x, int plane,
   // Process the first position
   trellis_first_pos(&param, first_scan_pos, &tcq_ctx, trellis);
 
-  // Speed-up version for 2D Luma by exploiting parallelism
-  // Process coeffs diagonal-by-diagonal.
-  if (scan_hi >= 0) {
-    av2_trellis_loop_diagonal_st8(&param, scan_hi, 0, &tcq_ctx, trellis);
-  }
-
-  // find best path
+  // Process the other positions and find the best path
   int min_rate = 0;
   int64_t min_path_cost = INT64_MAX;
-  eob = av2_find_best_path(trellis, scan, dequant, iqmatrix, tcoeff,
-                           first_scan_pos, log_scale, qcoeff, dqcoeff,
-                           &min_rate, &min_path_cost);
+  eob = av2_trellis_search_st8(&param, first_scan_pos, &tcq_ctx, trellis,
+                               qcoeff, dqcoeff, &min_rate, &min_path_cost);
 
   int txb_skip_ctx = txb_ctx->txb_skip_ctx;
   int non_skip_cost = 0;

@@ -24,6 +24,7 @@
 #include "avm_compat/av2/common/blockd.h"
 #include "avm_compat/av2/encoder/mcomp2.h"
 #include "avm_compat/av2/encoder/hash_motion.h"
+#include "recon_intra.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -367,6 +368,14 @@ typedef struct NicCtrls {
     uint8_t md_staging_mode;
 } NicCtrls;
 
+// The candidate counts of the MD stages for one set of inputs, see set_md_stage_counts()
+typedef struct NicCountCache {
+    uint32_t key[7];
+    uint32_t mds1_count[CAND_CLASS_TOTAL];
+    uint32_t mds2_count[CAND_CLASS_TOTAL];
+    uint32_t mds3_count[CAND_CLASS_TOTAL];
+} NicCountCache;
+
 typedef struct PartitionCtrls {
     // If true, only allows partition combos that result in square blocks (except at picture boundary)
     bool use_sq_only;
@@ -709,6 +718,7 @@ typedef struct PC_TREE {
     BlkStruct*      blk_data; // valid only when partition == PARTITION_NONE
     struct PC_TREE* split[ALL_PARTITION_TYPES]
                          [4]; // allocated on the fly (see svt_aom_alloc_pc_tree_node); NULL until needed
+    uint16_t        split_shapes; // bit p is set if split[p] may hold nodes
     int             index; // should be written once when struct is initialized, then never overwritten
     struct PC_TREE* parent; // this_pc_tree->parent->split[this_pc_tree->index] == this_pc_tree
     // Recursion depth of this node in the partition search (root == 0, incremented by 1 per
@@ -776,6 +786,14 @@ typedef struct AvmTxbCtxData {
     uint8_t* v;
 } AvmTxbCtxData;
 
+// The last result of av2_choose_best_mvref() for a reference, for the MV lists of the current block
+typedef struct DrlChoice {
+    uint64_t mv;
+    uint8_t  precision;
+    uint8_t  drl_idx;
+    uint8_t  valid;
+} DrlChoice;
+
 // reuse_mode_cache: number of NONE-search winners kept per block, lowest cost first (avm NUMBER_OF_CACHED_MODES)
 #define MD_NUM_CACHED_MODES 2
 
@@ -794,6 +812,19 @@ typedef struct MdModeCacheEntry {
     uint8_t  fsc_y : 1;
     uint8_t  use_intrabc : 1;
 } MdModeCacheEntry;
+
+// Compound convolution outputs of the block, shared by the averaged predictions that use the same reference block
+#define COMP_CONV_CACHE_SIZE 8
+
+typedef struct CompConvCache {
+    struct {
+        int_mv  mv;
+        int8_t  ref;
+        uint8_t filter;
+    } key[COMP_CONV_CACHE_SIZE];
+    uint32_t cnt; // outputs of the block so far, the oldest ones are replaced
+    DECLARE_ALIGNED(16, uint16_t, buf[COMP_CONV_CACHE_SIZE][64 * 64]);
+} CompConvCache;
 
 static INLINE int md_mode_cache_step(int side_mi) {
     return side_mi <= 2 ? 1 : side_mi <= 8 ? side_mi / 4 : side_mi / 2;
@@ -826,10 +857,13 @@ typedef struct SubpelCacheEntry {
 } SubpelCacheEntry;
 
 // MDS0 distortion of a single-reference translation in PD_PASS_0, reused by PD_PASS_1 for the same prediction
-#define MDS0_DIST_CACHE_SIZE 256
+// (also of the average of two translations)
+#define MDS0_DIST_CACHE_LOG2 10
+#define MDS0_DIST_CACHE_SIZE (1 << MDS0_DIST_CACHE_LOG2)
 
 typedef struct Mds0DistCacheEntry {
     uint64_t mv;
+    uint64_t mv1;
     uint32_t sb_id;
     uint32_t dist;
     uint16_t blk_org_x;
@@ -840,15 +874,23 @@ typedef struct Mds0DistCacheEntry {
     uint8_t  hbd;
 } Mds0DistCacheEntry;
 
+#define FAST_CAND_ANGULAR 0x80
+
 typedef struct ModeDecisionContext {
     Dctor dctor;
 
     Fifo*                         mode_decision_configuration_input_fifo_ptr;
     Fifo*                         mode_decision_output_fifo_ptr;
     ModeDecisionCandidate*        fast_cand_array;
-    // When set, the angular CLASS_0 candidates (angle_delta != 0) hold only the fields that differ between the intra
-    // candidates; fill_angular_cand() copies the rest from intra_cand_base for those that MDS0 evaluates
+    // Class of each candidate of fast_cand_array, plus FAST_CAND_ANGULAR for the CLASS_0 candidates with an angle delta
+    uint8_t* fast_cand_class;
+    // When set, the angular CLASS_0 candidates (angle_delta != 0) are only counted when the candidates are injected. MDS0
+    // makes those that it evaluates with fill_angular_cand(), from intra_cand_base and the mode list of the block
     bool                          defer_angular_cands;
+    uint32_t                      deferred_cand_cnt;
+    uint8_t                       y_intra_mode_list[LUMA_MODE_COUNT];
+    uint8_t                       y_intra_mode_pos[LUMA_MODE_COUNT]; // position of each joint mode in the list
+    uint32_t                      y_intra_mode_list_key; // what the list was made for (0: not made yet)
     ModeDecisionCandidate         intra_cand_base;
     ModeDecisionCandidateBuffer** cand_bf_ptr_array;
     ModeDecisionCandidateBuffer*  cand_bf_pool;
@@ -1019,6 +1061,8 @@ typedef struct ModeDecisionContext {
     // 8-bit copy of the MRL reference lines (same layout as mrl_temp_luma_recon), for the 8-bit MDS0 prediction
     uint8_t* mrl_temp_luma_recon8;
     bool     mrl_nbr_staged_lbd;
+    // Luma edges of the current block for the 8-bit intra prediction
+    IntraEdgeCache intra_edge_cache;
 
     uint16_t* intra_win_luma;
     // 8-bit encodes: the same window at 8 bits (the 8-bit intra TX path), same stride
@@ -1174,6 +1218,7 @@ typedef struct ModeDecisionContext {
     uint8_t            skip_intra;
     PictureBufferDesc* temp_residual;
     PictureBufferDesc* temp_recon_ptr;
+    DrlChoice drl_choice[INTER_REFS_PER_FRAME];
     // Array for all nearest/near MVs for a block for single ref case
     Mv mvp_array[INTER_REFS_PER_FRAME][MAX_REF_MV_STACK_SIZE];
     // Count of all nearest/near MVs for a block for single ref case
@@ -1190,12 +1235,15 @@ typedef struct ModeDecisionContext {
     // Predictions of the interpolation filter search (3 planes of the SB size, 8-bit encodes store 8-bit samples)
     uint8_t* ifs_pred;
     uint16_t ifs_pred_stride;
+    // Compound convolution outputs of the current block
+    CompConvCache* comp_conv_cache;
     // Start/end position for MD sparse search
     int16_t  sprs_lev0_start_x;
     int16_t  sprs_lev0_end_x;
     int16_t  sprs_lev0_start_y;
     int16_t  sprs_lev0_end_y;
     NicCtrls nic_ctrls;
+    NicCountCache nic_count_cache[2]; // PD_PASS_0, PD_PASS_1
     Mv       ref_mv;
     // ref_mv used by the ME sub-pel search of each reference
     Mv       me_ref_mv[INTER_REFS_PER_FRAME];

@@ -90,7 +90,9 @@ static void mode_decision_context_dctor(Ptr p) {
     SVT_FREE_ALIGNED_ARRAY(obj->cwp_pred8[1]);
     SVT_FREE_ARRAY(obj->dlk_rd_mi_save);
     SVT_FREE_ALIGNED(obj->ifs_pred);
+    SVT_FREE_ALIGNED(obj->comp_conv_cache);
     SVT_FREE_ARRAY(obj->fast_cand_array);
+    SVT_FREE_ARRAY(obj->fast_cand_class);
     SVT_FREE_ARRAY(obj->mode_cache);
     SVT_FREE_2D(obj->injected_mvs);
     SVT_FREE_ARRAY(obj->injected_ref_types);
@@ -365,9 +367,9 @@ void svt_aom_bank_before_change(ModeDecisionContext* ctx) {
     assert(cur->filled || pool->cur_id == ctx->bank_id);
     if (!cur->filled) {
         const MACROBLOCKD* const xd = &ctx->av2x->e_mbd;
-        cur->ref_mv_bank            = xd->ref_mv_bank;
-        cur->warp_param_bank        = xd->warp_param_bank;
-        cur->filled                 = true;
+        av2_copy_ref_mv_bank(&cur->ref_mv_bank, &xd->ref_mv_bank);
+        av2_copy_warp_param_bank(&cur->warp_param_bank, &xd->warp_param_bank);
+        cur->filled = true;
     }
     pool->cur = NULL;
 }
@@ -376,8 +378,8 @@ void svt_aom_bank_restore(ModeDecisionContext* ctx, BankSave* save, uint64_t ban
     svt_aom_bank_before_change(ctx);
     assert(save && save->filled);
     MACROBLOCKD* const xd  = &ctx->av2x->e_mbd;
-    xd->ref_mv_bank        = save->ref_mv_bank;
-    xd->warp_param_bank    = save->warp_param_bank;
+    av2_copy_ref_mv_bank(&xd->ref_mv_bank, &save->ref_mv_bank);
+    av2_copy_warp_param_bank(&xd->warp_param_bank, &save->warp_param_bank);
     ctx->bank_id           = bank_id;
     ctx->bank_saves.cur    = save;
     ctx->bank_saves.cur_id = bank_id;
@@ -511,7 +513,10 @@ static void reset_pc_tree_node_recursive(PC_TREE* pc_tree) {
     pc_tree->best_split_rdc.rd_cost = 0;
     pc_tree->tested_blk             = false;
 
-    for (int partition = 0; partition < ALL_PARTITION_TYPES; ++partition) {
+    for (int partition = 0; pc_tree->split_shapes >> partition; ++partition) {
+        if (!(pc_tree->split_shapes & (1 << partition))) {
+            continue;
+        }
         for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
             reset_pc_tree_node_recursive(pc_tree->split[partition][i]);
         }
@@ -535,7 +540,10 @@ static void free_pc_tree_node_recursive(PC_TREE* pc_tree) {
     free_pc_tree_node_recursive(pc_tree->region_luma);
     free_pc_tree_node_recursive(pc_tree->region_chroma);
 
-    for (int partition = 0; partition < ALL_PARTITION_TYPES; ++partition) {
+    for (int partition = 0; pc_tree->split_shapes >> partition; ++partition) {
+        if (!(pc_tree->split_shapes & (1 << partition))) {
+            continue;
+        }
         for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
             free_pc_tree_node_recursive(pc_tree->split[partition][i]);
         }
@@ -561,7 +569,10 @@ void svt_aom_free_pc_tree_blk_data(PC_TREE* pc_tree, bool keep_regions) {
     if (!keep_regions) {
         svt_aom_free_pc_tree_regions(pc_tree);
     }
-    for (int partition = 0; partition < ALL_PARTITION_TYPES; ++partition) {
+    for (int partition = 0; pc_tree->split_shapes >> partition; ++partition) {
+        if (!(pc_tree->split_shapes & (1 << partition))) {
+            continue;
+        }
         for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
             svt_aom_free_pc_tree_blk_data(pc_tree->split[partition][i], false);
         }
@@ -581,9 +592,10 @@ void svt_aom_free_pc_tree(ModeDecisionContext* ctx) {
 }
 
 void svt_aom_free_pc_tree_shape(PC_TREE* pc_tree, PARTITION_TYPE partition) {
-    if (partition == PARTITION_NONE || partition == PARTITION_INVALID) {
+    if (partition == PARTITION_NONE || partition == PARTITION_INVALID || !(pc_tree->split_shapes & (1 << partition))) {
         return;
     }
+    pc_tree->split_shapes &= ~(1 << partition);
     for (int i = 0; i < svt_aom_num_av2_partition_subblocks(partition); ++i) {
         free_pc_tree_node_recursive(pc_tree->split[partition][i]);
         pc_tree->split[partition][i] = NULL;
@@ -723,6 +735,7 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
     ctx->mrl_recon_staged   = false;
     ctx->mrl_nbr_staged_hbd = -1;
     ctx->mrl_nbr_staged_lbd = false;
+    ctx->intra_edge_cache.valid = false;
     {
         const uint32_t mrl_w      = MRL_NBR_LUMA_DIM;
         const uint32_t mrl_h      = MRL_NBR_LUMA_DIM;
@@ -798,10 +811,14 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
 
     ctx->ifs_pred_stride = sb_size;
     SVT_MALLOC_ALIGNED(ctx->ifs_pred, 3 * sb_size * sb_size * sample_bytes);
+    SVT_MALLOC_ALIGNED(ctx->comp_conv_cache, sizeof(*ctx->comp_conv_cache));
+    ctx->comp_conv_cache->cnt = 0;
 
     // Fast Candidate Array
     uint16_t max_can_count = svt_aom_get_max_can_count(enc_mode);
-    SVT_MALLOC_ARRAY(ctx->fast_cand_array, max_can_count);
+    // MDS0 makes the deferred angular candidates behind the injected ones: up to 2 * MAX_ANGLE_DELTA per directional mode
+    SVT_MALLOC_ARRAY(ctx->fast_cand_array, max_can_count + DIRECTIONAL_MODES * 2 * MAX_ANGLE_DELTA);
+    SVT_MALLOC_ARRAY(ctx->fast_cand_class, max_can_count);
     SVT_MALLOC_2D(ctx->injected_mvs, max_can_count, 2);
     SVT_MALLOC_ARRAY(ctx->injected_ref_types, max_can_count);
 
