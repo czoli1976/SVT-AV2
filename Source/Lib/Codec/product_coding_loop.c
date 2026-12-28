@@ -1003,15 +1003,12 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
         const uint8_t itr_class = ctx->target_class | (itr == 1 ? FAST_CAND_ANGULAR : 0);
         // The deferred candidates go through the mode list of the block, and are made behind the injected ones
         const bool             deferred      = itr == 1 && ctx->defer_angular_cands;
-        const uint64_t         allowed_modes = deferred ? allowed_angular_modes(ctx) : 0;
-        const uint32_t         itr_cand_cnt  = !deferred ? fast_cand_count : allowed_modes ? LUMA_MODE_COUNT : 0;
+        uint64_t               positions     = deferred ? svt_av2_y_mode_positions(ctx, allowed_angular_modes(ctx)) : 0;
         ModeDecisionCandidate* deferred_cand = &fast_candidate_array[fast_cand_count];
-        for (uint32_t cand_idx = 0; cand_idx < itr_cand_cnt; cand_idx++) {
+        for (uint32_t cand_idx = 0; deferred ? positions != 0 : cand_idx < fast_cand_count; cand_idx++) {
             if (deferred) {
-                if (!(allowed_modes >> ctx->y_intra_mode_list[cand_idx] & 1)) {
-                    continue;
-                }
-                fill_angular_cand(ctx, deferred_cand, cand_idx);
+                fill_angular_cand(ctx, deferred_cand, svt_ctzll(positions));
+                positions &= positions - 1;
                 // The best cost can be lower by now
                 if (!angular_cand_allowed(
                         ctx, deferred_cand->mbmi.mode, deferred_cand->mbmi.angle_delta[PLANE_TYPE_Y])) {
