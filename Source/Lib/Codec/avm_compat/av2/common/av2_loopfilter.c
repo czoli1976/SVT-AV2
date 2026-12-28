@@ -508,12 +508,7 @@ static int get_remaining_mi_size(const MB_MODE_INFO* mbmi, const tx_info_t* tx_i
 static TX_SIZE set_lpf_parameters(AV2_DEBLOCKING_PARAMETERS* const params, uint32_t prev_x, uint32_t prev_y,
                                   AV2_COMMON* const cm, const MACROBLOCKD* const xd, const EDGE_DIR edge_dir,
                                   const uint32_t x, const uint32_t y, const int plane,
-                                  const struct macroblockd_plane* const plane_ptr, TX_SIZE* tx_size, int* mi_size_min,
-                                  const int dlk_rd_flag) {
-    if (*mi_size_min) {
-        *mi_size_min -= 1;
-        return *tx_size;
-    }
+                                  const struct macroblockd_plane* const plane_ptr, int* mi_size_min, const int dlk_rd_flag) {
     // reset to initial values
 
     params->filter_length_neg = 0;
@@ -652,10 +647,14 @@ static TX_SIZE set_lpf_parameters(AV2_DEBLOCKING_PARAMETERS* const params, uint3
                                       &pv_ts,
                                       &pv_sub_pu_edge,
                                       &pv_tx_m_partition_size*/);
-                    const uint32_t pv_q = av2_get_filter_q(
-                        &cm->lf_info, edge_dir, plane, mi_prev, cm->seq_params.bit_depth);
-                    const uint32_t pv_side = av2_get_filter_side(
-                        &cm->lf_info, edge_dir, plane, mi_prev, cm->seq_params.bit_depth);
+                    // Most neighbors have the same q
+                    const bool     same_q  = mi_prev->final_qindex_ac[plane] == mbmi->final_qindex_ac[plane];
+                    const uint32_t pv_q    = same_q
+                           ? curr_q
+                           : av2_get_filter_q(&cm->lf_info, edge_dir, plane, mi_prev, cm->seq_params.bit_depth);
+                    const uint32_t pv_side = same_q
+                        ? curr_side
+                        : av2_get_filter_side(&cm->lf_info, edge_dir, plane, mi_prev, cm->seq_params.bit_depth);
 
                     const uint32_t pu_starting_coord = get_pu_starting_cooord(
                         mbmi, plane, tree_type, scale_horz, scale_vert, edge_dir);
@@ -673,8 +672,8 @@ static TX_SIZE set_lpf_parameters(AV2_DEBLOCKING_PARAMETERS* const params, uint3
                     const unsigned int hor_sb_size    = block_size_wide[superblock_size];
                     int                vert_tile_edge = 0;
 
-                    for (int i = 1; i < cm->tiles.cols; ++i) {
-                        if ((cm->tiles.col_start_sb[i] * hor_sb_size == coord) && (VERT_EDGE == edge_dir)) {
+                    for (int i = 1; VERT_EDGE == edge_dir && i < cm->tiles.cols; ++i) {
+                        if (cm->tiles.col_start_sb[i] * hor_sb_size == coord) {
                             vert_tile_edge = 1;
                         }
                     }
@@ -838,19 +837,24 @@ void av2_filter_block_plane_vert(AV2_COMMON* const cm, const MACROBLOCKD* const 
             uint32_t       advance_units;
             TX_SIZE        cur_tx_size = TX_4X4;
 
-            cur_tx_size = set_lpf_parameters(params,
-                                             prev_x,
-                                             curr_y,
-                                             cm,
-                                             xd,
-                                             VERT_EDGE,
-                                             curr_x,
-                                             curr_y,
-                                             plane,
-                                             plane_ptr,
-                                             tx_size,
-                                             mi_size_min_height,
-                                             dlk_rd_flag);
+            // The edge goes on from the line before, with the same parameters
+            if (*mi_size_min_height) {
+                *mi_size_min_height -= 1;
+                cur_tx_size = *tx_size;
+            } else {
+                cur_tx_size = set_lpf_parameters(params,
+                                                 prev_x,
+                                                 curr_y,
+                                                 cm,
+                                                 xd,
+                                                 VERT_EDGE,
+                                                 curr_x,
+                                                 curr_y,
+                                                 plane,
+                                                 plane_ptr,
+                                                 mi_size_min_height,
+                                                 dlk_rd_flag);
+            }
 
             if (cur_tx_size == TX_INVALID) {
                 params->filter_length_neg = 0;
@@ -963,19 +967,24 @@ void av2_filter_block_plane_horz(AV2_COMMON* const cm, const MACROBLOCKD* const 
             uint32_t       advance_units;
             TX_SIZE        cur_tx_size = TX_4X4;
 
-            cur_tx_size = set_lpf_parameters(params,
-                                             curr_x,
-                                             prev_y,
-                                             cm,
-                                             xd,
-                                             HORZ_EDGE,
-                                             curr_x,
-                                             curr_y,
-                                             plane,
-                                             plane_ptr,
-                                             tx_size,
-                                             mi_size_min_width,
-                                             dlk_rd_flag);
+            // The edge goes on from the line before, with the same parameters
+            if (*mi_size_min_width) {
+                *mi_size_min_width -= 1;
+                cur_tx_size = *tx_size;
+            } else {
+                cur_tx_size = set_lpf_parameters(params,
+                                                 curr_x,
+                                                 prev_y,
+                                                 cm,
+                                                 xd,
+                                                 HORZ_EDGE,
+                                                 curr_x,
+                                                 curr_y,
+                                                 plane,
+                                                 plane_ptr,
+                                                 mi_size_min_width,
+                                                 dlk_rd_flag);
+            }
             if (cur_tx_size == TX_INVALID) {
                 params->filter_length_neg = 0;
                 params->filter_length_pos = 0;
