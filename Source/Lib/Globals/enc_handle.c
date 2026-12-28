@@ -4183,10 +4183,11 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     scs->static_config.tune                = config_struct->tune;
     scs->static_config.hierarchical_levels = config_struct->hierarchical_levels;
 
-    if (scs->static_config.rtc && scs->static_config.hierarchical_levels == 0) {
-        scs->static_config.hierarchical_levels = HIERARCHICAL_LEVELS_AUTO;
+    // Set on every call: the parameters can be set again before the encoder is initialized
+    scs->use_flat_ipp = scs->static_config.rtc && scs->static_config.hierarchical_levels == 0;
+    if (scs->use_flat_ipp) {
         // Mimic flat prediction structure
-        scs->use_flat_ipp = 1;
+        scs->static_config.hierarchical_levels = HIERARCHICAL_LEVELS_AUTO;
     }
 #if FORCE_FLAT_IPP
     scs->use_flat_ipp = 1;
@@ -5241,6 +5242,7 @@ static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferH
     ObjectWrapper*       eb_wrapper_ptr = NULL;
     ObjectWrapper*       input_cmd_wrp  = NULL;
     SvtBufferHeaderType* app_hdr        = p_buffer;
+    SvtBufferHeaderType  eos_hdr;
 
     SequenceControlSet* scs = enc_handle_ptr->scs_instance->scs;
     // A picture has its three planes, and only an EOS comes without a picture. Nothing but an EOS follows the EOS.
@@ -5305,6 +5307,10 @@ static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferH
         if (!(p_buffer->flags & SVT_BUFFERFLAG_EOS)) {
             return SVT_ErrorBadParameter;
         }
+        // The end of stream still goes through, without the settings that were refused
+        eos_hdr               = *p_buffer;
+        eos_hdr.p_app_private = NULL;
+        app_hdr               = &eos_hdr;
     }
 
     // Get new Luma-8b buffer

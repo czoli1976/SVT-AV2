@@ -17,9 +17,30 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+// 1280x720, 8-bit 4:2:0. The fields can be in any order, and no C field means
+// 4:2:0.
+static bool supported_header(const std::string& line) {
+    std::istringstream fields(line);
+    std::string field;
+    if (!(fields >> field) || field != "YUV4MPEG2")
+        return false;
+    bool width = false, height = false, format = true;
+    while (fields >> field) {
+        if (field[0] == 'W')
+            width = field == "W1280";
+        else if (field[0] == 'H')
+            height = field == "H720";
+        else if (field[0] == 'C')
+            format = field == "C420" || field == "C420jpeg" ||
+                     field == "C420mpeg2" || field == "C420paldv";
+    }
+    return width && height && format;
+}
 
 // Probe RTC bitrate changes and repeated keys on a supplied 720p Y4M clip.
 int main(int argc, char** argv) {
@@ -28,8 +49,11 @@ int main(int argc, char** argv) {
     std::ifstream source(argv[1], std::ios::binary);
     std::string line;
     std::getline(source, line);
-    if (line.find("W1280 H720") == std::string::npos)
+    if (!supported_header(line)) {
+        std::fprintf(stderr,
+                     "The input must be a 1280x720 8-bit 4:2:0 Y4M clip\n");
         return 3;
+    }
     constexpr int w = 1280, h = 720, bytes = w * h * 3 / 2;
     constexpr int inputs = 600;
     std::vector<std::vector<uint8_t>> frames;
