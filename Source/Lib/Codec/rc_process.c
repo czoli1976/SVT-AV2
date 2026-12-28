@@ -496,6 +496,16 @@ void reset_rc_param(PictureParentControlSet* ppcs) {
 static void rc_init_frame_stats(PictureControlSet* pcs, SequenceControlSet* scs) {
     RATE_CONTROL*            rc   = &scs->enc_ctx->rc;
     PictureParentControlSet* ppcs = pcs->ppcs;
+    // Only a base layer picture starts a TPL group. A mini-GOP without one (the single picture left at the end of a
+    // sequence) is in no group and has no TPL stats: shut r0-based QPS/QPM, as when TPL is off
+    if (ppcs->r0_gen && !ppcs->tpl_stats_ready) {
+        ppcs->r0_gen            = false;
+        ppcs->r0_qps            = false;
+        ppcs->r0_delta_qp_md    = false;
+        ppcs->r0_delta_qp_quant = false;
+        ppcs->tpl_is_valid      = 0;
+        ppcs->r0                = 0;
+    }
     // Get r0
     if (ppcs->r0_gen) {
         svt_aom_generate_r0beta(ppcs);
