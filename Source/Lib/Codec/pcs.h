@@ -184,6 +184,8 @@ typedef struct PictureControlSet {
     SvtColorFormat   color_format;
     EncDecSegments** enc_dec_segment_ctrl;
     uint16_t         enc_dec_coded_sb_count;
+    // Several tile groups: hands the segments that can start to the threads
+    Handle enc_dec_sched_mutex;
 
     // Entropy Process Rows
     EntropyTileInfo** ec_info;
