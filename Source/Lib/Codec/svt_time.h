@@ -21,6 +21,8 @@ extern "C" {
 double svt_av2_compute_overall_elapsed_time_ms(const uint64_t start_seconds, const uint64_t start_useconds,
                                                const uint64_t finish_seconds, const uint64_t finish_useconds);
 void   svt_av2_get_time(uint64_t* const seconds, uint64_t* const useconds);
+// Monotonic clock in microseconds, fine enough to time a part of a picture
+uint64_t svt_av2_get_time_us(void);
 
 #ifdef __cplusplus
 }

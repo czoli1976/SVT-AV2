@@ -53,3 +53,16 @@ void svt_av2_get_time(uint64_t* const seconds, uint64_t* const useconds) {
     *useconds = curr_time.tv_usec;
 #endif
 }
+
+uint64_t svt_av2_get_time_us(void) {
+#ifdef _WIN32
+    LARGE_INTEGER count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    return (uint64_t)((double)count.QuadPart * 1000000.0 / (double)frequency.QuadPart);
+#else
+    uint64_t seconds, useconds;
+    svt_av2_get_time(&seconds, &useconds);
+    return seconds * 1000000 + useconds;
+#endif
+}

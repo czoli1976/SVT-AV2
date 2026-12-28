@@ -15,6 +15,7 @@
 #include "svt_psnr.h"
 
 #include "enc_handle.h"
+#include "svt_time.h"
 #include "rest_process.h"
 #include "enc_dec_tasks.h"
 #include "enc_dec_results.h"
@@ -380,16 +381,39 @@ static SvtErrorType assign_enc_dec_segments(EncDecSegments* segmentPtr, uint16_t
     return SVT_ErrorNone;
 }
 
+// Time of the longest chain of segments that starts with each segment of a tile group. Each segment of a chain waits for
+// the one before it: on its left, or in the same band one row up.
+static void set_chain_times(EncDecSegments* seg) {
+    for (int32_t row = (int32_t)seg->segment_row_count - 1; row >= 0; --row) {
+        const EncDecSegSegmentRow* this_row = &seg->row_array[row];
+        const EncDecSegSegmentRow* next_row = row + 1 < (int32_t)seg->segment_row_count ? this_row + 1 : NULL;
+        for (int32_t i = this_row->ending_seg_index; i >= this_row->starting_seg_index; --i) {
+            const int32_t below = i + (int32_t)seg->segment_band_count;
+            uint32_t      rest  = i < this_row->ending_seg_index ? seg->chain_time[i + 1] : 0;
+            if (next_row && below >= next_row->starting_seg_index && below <= next_row->ending_seg_index) {
+                rest = MAX(rest, seg->chain_time[below]);
+            }
+            seg->chain_time[i] = seg->segment_time[i] + rest;
+        }
+    }
+}
+
 /******************************************************
  * Several tile groups: segments of all of them share one set of ready rows. A thread that needs work takes the ready
  * row of the tile group with the most work left, so that the tile groups finish together. As above, the number of
  * tasks in the queue is the number of ready rows that no thread has taken.
+ * In real time from preset 13, a thread takes the ready segment with the longest chain of segments behind it instead: the
+ * longest chain decides when the picture is done. The times are those of the picture before. They only change the order
+ * of independent work, never the output.
  ******************************************************/
 static SvtErrorType assign_tile_group_segments(PictureControlSet* pcs, uint16_t* tile_group, uint16_t* segment,
-                                               EncDecTasks* task, Fifo* task_fifo, bool* continue_processing) {
+                                               EncDecTasks* task, Fifo* task_fifo, uint64_t* start_time,
+                                               bool* continue_processing) {
     const uint16_t  tg_count  = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
     EncDecSegments* seg       = pcs->enc_dec_segment_ctrl[*tile_group];
     uint32_t        new_ready = 0;
+    const bool      longest_chain_first = pcs->scs->static_config.rtc && pcs->enc_mode >= ENC_M13;
+    const uint64_t  now                 = longest_chain_first ? svt_av2_get_time_us() : 0;
 
     *continue_processing = false;
     svt_block_on_mutex(pcs->enc_dec_sched_mutex);
@@ -402,6 +426,9 @@ static SvtErrorType assign_tile_group_segments(PictureControlSet* pcs, uint16_t*
         for (uint32_t i = 0; i < seg->segment_ttl_count; ++i) {
             seg->remaining_sbs += seg->valid_sb_count_array[i];
         }
+        if (longest_chain_first) {
+            set_chain_times(seg);
+        }
         seg->ready_rows  = 1;
         new_ready        = 1;
         task->input_type = ENCDEC_TASKS_CONTINUE;
@@ -412,6 +439,7 @@ static SvtErrorType assign_tile_group_segments(PictureControlSet* pcs, uint16_t*
         // A segment is done: the right one and the bottom left one may be able to start
         const uint32_t row = *segment / seg->segment_band_count;
         seg->remaining_sbs -= seg->valid_sb_count_array[*segment];
+        seg->segment_time[*segment] = (uint32_t)(now - *start_time);
         if (*segment < seg->row_array[row].ending_seg_index && --seg->dep_map.dependency_map[*segment + 1] == 0) {
             seg->ready_rows |= 1ull << row;
             ++new_ready;
@@ -424,25 +452,36 @@ static SvtErrorType assign_tile_group_segments(PictureControlSet* pcs, uint16_t*
         }
     }
     if (new_ready) {
-        int best = -1;
+        int      best       = -1;
+        uint32_t best_chain = 0;
+        uint32_t row        = 0;
         for (uint16_t i = 0; i < tg_count; ++i) {
             const EncDecSegments* s = pcs->enc_dec_segment_ctrl[i];
-            if (s->ready_rows && (best < 0 || s->remaining_sbs > pcs->enc_dec_segment_ctrl[best]->remaining_sbs)) {
-                best = i;
+            for (uint32_t r = 0; r < s->segment_row_count && s->ready_rows >> r; ++r) {
+                if (!(s->ready_rows >> r & 1)) {
+                    continue;
+                }
+                const uint32_t chain = longest_chain_first ? s->chain_time[s->row_array[r].current_seg_index] : 0;
+                if (best < 0 || chain > best_chain ||
+                    (chain == best_chain && s->remaining_sbs > pcs->enc_dec_segment_ctrl[best]->remaining_sbs)) {
+                    best       = i;
+                    best_chain = chain;
+                    row        = r;
+                }
+                if (!longest_chain_first) {
+                    break; // the first ready row
+                }
             }
         }
         svt_aom_assert_err(best >= 0, "a task without a segment that can start");
-        seg          = pcs->enc_dec_segment_ctrl[best];
-        uint32_t row = 0;
-        while (!(seg->ready_rows >> row & 1)) {
-            ++row;
-        }
+        seg = pcs->enc_dec_segment_ctrl[best];
         seg->ready_rows &= ~(1ull << row);
         *tile_group          = (uint16_t)best;
         *segment             = seg->row_array[row].current_seg_index++;
         *continue_processing = true;
     }
     svt_release_mutex(pcs->enc_dec_sched_mutex);
+    *start_time = now;
 
     // This thread goes on with one of the segments, each of the others needs a task
     for (; new_ready > 1; --new_ready) {
@@ -1804,6 +1843,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
             }
             // Segment-loop
             const bool share_tile_groups = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows > 1;
+            uint64_t   segment_start_time = 0;
             for (;;) {
                 bool         continue_processing;
                 SvtErrorType return_error = share_tile_groups
@@ -1812,6 +1852,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                                                  &segment_index,
                                                  enc_dec_tasks,
                                                  ed_ctx->enc_dec_feedback_fifo_ptr,
+                                                 &segment_start_time,
                                                  &continue_processing)
                     : assign_enc_dec_segments(segments_ptr,
                                               &segment_index,
