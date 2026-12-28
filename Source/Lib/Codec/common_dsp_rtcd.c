@@ -341,6 +341,12 @@ int svt_aom_library_built_for_unit_tests(void) {
     SET_FUNCTION_AVX512(ptr, avx512)
 #elif defined ARCH_AARCH64
 
+#if HAVE_ARM_CRC32
+#define SET_FUNCTION_ARM_CRC32(ptr, crc32) SET_FUNCTION(ptr, crc32, SVT_CPU_FLAGS_ARM_CRC32)
+#else // HAVE_ARM_CRC32
+#define SET_FUNCTION_ARM_CRC32(ptr, crc32)
+#endif // HAVE_ARM_CRC32
+
 #if HAVE_NEON_RDM
 #define SET_FUNCTION_NEON_RDM(ptr, neon_rdm) SET_FUNCTION(ptr, neon_rdm, SVT_CPU_FLAGS_NEON_RDM)
 #else // HAVE_NEON_RDM
@@ -481,6 +487,14 @@ int svt_aom_library_built_for_unit_tests(void) {
 #define SET_NEON_NEON_I8MM_SVE(ptr, c, neon, neon_i8mm, sve)    SET_FUNCTIONS_NEON(ptr, c, neon, 0, 0, neon_i8mm, sve, 0)
 #define SET_NEON_SVE(ptr, c, neon, sve)                         SET_FUNCTIONS_NEON(ptr, c, neon, 0, 0, 0, sve, 0)
 #define SET_NEON_SVE2(ptr, c, neon, sve2)                       SET_FUNCTIONS_NEON(ptr, c, neon, 0, 0, 0, 0, sve2)
+/* CRC32 is optional even where Neon is guaranteed, so keep the C fallback */
+#define SET_ARM_CRC32(ptr, c, crc32)       \
+    do {                                   \
+        CHECK_PTR_IS_NOT_SET(ptr)          \
+        SET_FUNCTION_C(ptr, c)             \
+        SET_FUNCTION_ARM_CRC32(ptr, crc32) \
+        CHECK_PTR_IS_SET(ptr)              \
+    } while (0)
 #endif
 
 // Thread-safe RTCD initialization using lazily-initialized mutex
@@ -2323,7 +2337,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_wienerns_stats_batch, av2_wienerns_stats_batch_c);
     SET_ONLY_C(av2_wienerns_gather_features_1x16, av2_wienerns_gather_features_1x16_c);
     SET_ONLY_C(avm_highbd_8_mse16x16, avm_highbd_8_mse16x16_c);
-    SET_ONLY_C(av2_tx_cache_hash, av2_tx_cache_hash_c);
+    SET_ARM_CRC32(av2_tx_cache_hash, av2_tx_cache_hash_c, av2_tx_cache_hash_arm_crc32);
     SET_ONLY_C(av2_fwd_cross_chroma_tx_block, av2_fwd_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_inv_cross_chroma_tx_block, av2_inv_cross_chroma_tx_block_c);
     SET_ONLY_C(av2_highbd_block_error, av2_highbd_block_error_c);
