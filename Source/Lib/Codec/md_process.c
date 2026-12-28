@@ -851,7 +851,8 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
 
     // Fast Candidate Array
     uint16_t max_can_count = svt_aom_get_max_can_count(enc_mode);
-    SVT_MALLOC_ARRAY(ctx->fast_cand_array, max_can_count);
+    // MDS0 makes the deferred angular candidates behind the injected ones: up to 2 * MAX_ANGLE_DELTA per directional mode
+    SVT_MALLOC_ARRAY(ctx->fast_cand_array, max_can_count + DIRECTIONAL_MODES * 2 * MAX_ANGLE_DELTA);
     SVT_MALLOC_ARRAY(ctx->fast_cand_class, max_can_count);
     SVT_MALLOC_2D(ctx->injected_mvs, max_can_count, 2);
     SVT_MALLOC_ARRAY(ctx->injected_ref_types, max_can_count);
