@@ -24,6 +24,7 @@
 #include "avm_compat/av2/common/blockd.h"
 #include "avm_compat/av2/encoder/mcomp2.h"
 #include "avm_compat/av2/encoder/hash_motion.h"
+#include "recon_intra.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -993,6 +994,8 @@ typedef struct ModeDecisionContext {
     // 8-bit copy of the MRL reference lines (same layout as mrl_temp_luma_recon), for the 8-bit MDS0 prediction
     uint8_t* mrl_temp_luma_recon8;
     bool     mrl_nbr_staged_lbd;
+    // Luma edges of the current block for the 8-bit intra prediction
+    IntraEdgeCache intra_edge_cache;
 
     uint16_t* intra_win_luma;
     // 8-bit encodes: the same window at 8 bits (the 8-bit intra TX path), same stride
