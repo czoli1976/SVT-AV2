@@ -446,11 +446,27 @@ int av2_choose_best_mvref(const AV2_COMMON* const cm, ModeDecisionContext* ctx, 
                                             mbmi->use_amvd,
                                             mbmi->skip_mode);
 
+    // The ME, PME and NEWMV steps of a block often ask for the same MV
+    DrlChoice* memo = NULL;
+    if (mbmi->mode == NEWMV && !has_second_ref(mbmi) && !mbmi->use_amvd && !mbmi->skip_mode &&
+        mbmi->ref_frame[0] >= 0 && mbmi->ref_frame[0] < INTER_REFS_PER_FRAME &&
+        mbmi->pb_mv_precision >= MV_PRECISION_QTR_PEL) {
+        memo = &ctx->drl_choice[mbmi->ref_frame[0]];
+        if (memo->valid && memo->mv == mbmi->mv[0].as_int && memo->precision == mbmi->pb_mv_precision) {
+            return memo->drl_idx;
+        }
+    }
+
     // At half-pel and quarter-pel precision, the MV is only compliant with the phase of the ref_mv
     // (make_mv_precision_compliant() is applied once the DRL entry is selected), so cost each DRL entry with its phase
     const int_mv saved_mv[2] = {mbmi->mv[0], mbmi->mv[1]};
     for (int drli = 0; drli < max_drl; drli++) {
         mbmi->ref_mv_idx[ref_mv_idx_idx] = drli;
+        // The MV difference costs at least 0: an index that costs as much as the best entry cannot win
+        int rate = get_drl_cost(ctx, max_drl_bits, mbmi, &ctx->md_rate_est_ctx->mode_costs);
+        if (rate >= best_rate) {
+            continue;
+        }
         if (mbmi->pb_mv_precision >= MV_PRECISION_HALF_PEL && mbmi->pb_mv_precision < MV_PRECISION_ONE_EIGHTH_PEL) {
             for (int idx = 0; idx < 1 + has_second_ref(mbmi); idx++) {
                 const int_mv ref_mv = av2_get_ref_mv_from_stack(
@@ -459,7 +475,6 @@ int av2_choose_best_mvref(const AV2_COMMON* const cm, ModeDecisionContext* ctx, 
                 snap_mv_to_ref_mv_phase(&mbmi->mv[idx].as_mv, ref_mv.as_mv, mbmi->pb_mv_precision);
             }
         }
-        int rate = get_drl_cost(ctx, max_drl_bits, mbmi, &ctx->md_rate_est_ctx->mode_costs);
         rate += get_mv_diff_cost(cm, xd, mbmi, &ctx->md_rate_est_ctx->mv_costs);
 
         if (rate < best_rate) {
@@ -469,6 +484,10 @@ int av2_choose_best_mvref(const AV2_COMMON* const cm, ModeDecisionContext* ctx, 
     }
     mbmi->mv[0] = saved_mv[0];
     mbmi->mv[1] = saved_mv[1];
+    if (memo) {
+        *memo = (DrlChoice){
+            .mv = saved_mv[0].as_int, .precision = mbmi->pb_mv_precision, .drl_idx = (uint8_t)best_drli, .valid = 1};
+    }
     return best_drli;
 }
 
