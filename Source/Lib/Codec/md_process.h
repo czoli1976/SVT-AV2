@@ -384,6 +384,14 @@ typedef struct NicCtrls {
     uint8_t md_staging_mode;
 } NicCtrls;
 
+// The candidate counts of the MD stages for one set of inputs, see set_md_stage_counts()
+typedef struct NicCountCache {
+    uint32_t key[7];
+    uint32_t mds1_count[CAND_CLASS_TOTAL];
+    uint32_t mds2_count[CAND_CLASS_TOTAL];
+    uint32_t mds3_count[CAND_CLASS_TOTAL];
+} NicCountCache;
+
 typedef struct PartitionCtrls {
     // If true, only allows partition combos that result in square blocks (except at picture boundary)
     bool use_sq_only;
@@ -1267,6 +1275,7 @@ typedef struct ModeDecisionContext {
     int16_t  sprs_lev0_start_y;
     int16_t  sprs_lev0_end_y;
     NicCtrls nic_ctrls;
+    NicCountCache nic_count_cache[2]; // PD_PASS_0, PD_PASS_1
     Mv       ref_mv;
     // ref_mv used by the ME sub-pel search of each reference
     Mv       me_ref_mv[INTER_REFS_PER_FRAME];
