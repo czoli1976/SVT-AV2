@@ -31,8 +31,11 @@ typedef struct IdifFilter {
 static inline IdifFilter load_idif_filter(int shift) {
     const int16_t* f = av2_dr_interp_filter[shift];
     assert(f[0] <= 0 && f[1] >= 0 && f[2] >= 0 && f[3] <= 0);
-    const IdifFilter filter = {
-        vdupq_n_u8((uint8_t)-f[0]), vdupq_n_u8((uint8_t)f[1]), vdupq_n_u8((uint8_t)f[2]), vdupq_n_u8((uint8_t)-f[3])};
+    const uint8x16_t abs    = vreinterpretq_u8_s16(vabsq_s16(vcombine_s16(vld1_s16(f), vdup_n_s16(0))));
+    const IdifFilter filter = {vdupq_laneq_u8(abs, 0),
+                               vdupq_laneq_u8(abs, 2),
+                               vdupq_laneq_u8(abs, 4),
+                               vdupq_laneq_u8(abs, 6)};
     return filter;
 }
 
