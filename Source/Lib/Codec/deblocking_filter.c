@@ -76,7 +76,14 @@ static void dlf_load_plane(uint16_t* dst, int stride, int height, PictureBufferD
     }
 }
 
-void svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs) {
+void svt_aom_dlf_free_buffers(DlfBuffers* bufs) {
+    for (int pli = 0; pli < 3; pli++) {
+        SVT_FREE(bufs->plane[pli]);
+        bufs->size[pli] = 0;
+    }
+}
+
+void svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs, DlfBuffers* bufs) {
     PictureParentControlSet* ppcs     = pcs->ppcs;
     AV2_COMMON*              av2cm    = ppcs->av2_cm;
     bool                     is_16bit = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
@@ -92,12 +99,19 @@ void svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs) 
         int stride, height;
         dlf_plane_dims(av2cm, pli, mi_cols, mi_rows, &stride, &height);
         const size_t sz = sizeof(uint16_t) * (size_t)stride * (height + DLF_SHADOW_PAD); // bottom padding
-        SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_bak[pli], 1, sz);
-        dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, height, recon_pic, pli, is_16bit);
-        // Only the search reads the other two
+        // Only the search needs the other two. The filter does not read the padding, so it can keep old samples.
         if (ppcs->dlf_ctrls.pick_from_q) {
+            if (bufs->size[pli] < sz) {
+                SVT_FREE(bufs->plane[pli]);
+                SVT_CALLOC_NO_CHECK(bufs->plane[pli], 1, sz);
+                bufs->size[pli] = sz;
+            }
+            pcs->dlf_shadow_bak[pli] = bufs->plane[pli];
+            dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, height, recon_pic, pli, is_16bit);
             continue;
         }
+        SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_bak[pli], 1, sz);
+        dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, height, recon_pic, pli, is_16bit);
         SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_recon[pli], 1, sz);
         SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_src[pli], 1, sz);
         dlf_load_plane(pcs->dlf_shadow_recon[pli], stride, height, recon_pic, pli, is_16bit);
@@ -107,6 +121,10 @@ void svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs) 
 
 void svt_aom_dlf_free_shadows(PictureControlSet* pcs) {
     for (int pli = 0; pli < 3; pli++) {
+        if (pcs->ppcs->dlf_ctrls.pick_from_q) {
+            pcs->dlf_shadow_bak[pli] = NULL; // owned by the thread
+            continue;
+        }
         SVT_FREE(pcs->dlf_shadow_recon[pli]);
         SVT_FREE(pcs->dlf_shadow_src[pli]);
         SVT_FREE(pcs->dlf_shadow_bak[pli]);

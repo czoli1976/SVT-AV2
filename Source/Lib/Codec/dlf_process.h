@@ -22,11 +22,18 @@
  **************************************/
 struct macroblockd;
 
+// 16-bit planes of the picture to filter, kept from one picture to the next
+typedef struct DlfBuffers {
+    uint16_t* plane[3];
+    size_t    size[3];
+} DlfBuffers;
+
 typedef struct DlfContext {
     Fifo* dlf_input_fifo_ptr;
     Fifo* dlf_output_fifo_ptr;
     // Per-thread DLF block context (MACROBLOCKD), allocated once in the ctor.
     struct macroblockd* dlf_xd;
+    DlfBuffers          dlf_bufs;
     // Deblocking on the CDEF threads: posted by each task that is done, and the picture of the tasks
     Handle                task_done;
     struct ObjectWrapper* pcs_wrapper;

@@ -24,8 +24,10 @@ extern "C" {
 struct macroblockd;
 
 // Per-picture 16-bit DLF shadows (recon + source + backup)
-void svt_aom_dlf_build_shadows(struct SequenceControlSet* scs, PictureControlSet* pcs);
+// When only the picture to filter is needed, it goes to the buffers of the thread, that are kept for the next picture
+void svt_aom_dlf_build_shadows(struct SequenceControlSet* scs, PictureControlSet* pcs, DlfBuffers* bufs);
 void svt_aom_dlf_free_shadows(PictureControlSet* pcs);
+void svt_aom_dlf_free_buffers(DlfBuffers* bufs);
 
 // Per-thread block context (xd)
 struct macroblockd* svt_aom_dlf_xd_alloc(void);
