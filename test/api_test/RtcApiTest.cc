@@ -40,6 +40,7 @@ class Encoder {
 
     void create(int8_t preset) {
         ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_init_handle(&handle_, &config));
+        default_bit_rate = config.target_bit_rate;
         config.source_width = kWidth;
         config.source_height = kHeight;
         config.frame_rate_numerator = 30;
@@ -107,6 +108,7 @@ class Encoder {
     }
 
     SvtAv2EncConfiguration config{};
+    uint32_t default_bit_rate = 0;
 
   private:
     SvtComponentType *handle_ = nullptr;
@@ -128,17 +130,23 @@ TEST_P(RtcPresetTest, OnePacketPerPicture) {
 INSTANTIATE_TEST_SUITE_P(Rtc, RtcPresetTest, ::testing::Range(7, 13));
 
 TEST(RtcSettingsTest, RefusesWhatItDoesNotSupport) {
-    using Change = void (*)(SvtAv2EncConfiguration *);
+    using Change = void (*)(Encoder *);
     const Change changes[] = {
-        [](SvtAv2EncConfiguration *c) {
-            c->rate_control_mode = SVT_AV2_RC_MODE_CQP_OR_CRF;
+        [](Encoder *e) {
+            // CRF refuses any other bit rate, with or without RTC
+            e->config.target_bit_rate = e->default_bit_rate;
+            e->config.rate_control_mode = SVT_AV2_RC_MODE_CQP_OR_CRF;
         },
-        [](SvtAv2EncConfiguration *c) { c->encoder_bit_depth = 10; },
+        [](Encoder *e) { e->config.encoder_bit_depth = 10; },
+        [](Encoder *e) {
+            e->config.intra_refresh_type = SVT_AV2_FWDKF_REFRESH;
+            e->config.hierarchical_levels = 2;
+        },
     };
     for (const Change change : changes) {
         Encoder encoder;
         ASSERT_NO_FATAL_FAILURE(encoder.create(9));
-        change(&encoder.config);
+        change(&encoder);
         EXPECT_EQ(SVT_ErrorBadParameter, encoder.set_parameter());
     }
 }
