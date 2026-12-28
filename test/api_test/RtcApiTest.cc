@@ -60,8 +60,9 @@ class Encoder {
         return svt_av2_enc_set_parameter(handle_, &config);
     }
 
-    // One packet per picture, sizes in bytes
-    void encode(std::vector<uint32_t> *sizes) {
+    // One packet per picture. eos_private is sent with the end of stream.
+    void encode(std::vector<std::vector<uint8_t>> *packets,
+                SvtPrivDataNode *eos_private = nullptr) {
         ASSERT_EQ(SVT_ErrorNone, set_parameter());
         ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_init(handle_));
         initialized_ = true;
@@ -89,14 +90,18 @@ class Encoder {
                       svt_av2_enc_get_packet(handle_, &packet, 0));
             ASSERT_NE(nullptr, packet);
             EXPECT_EQ((int64_t)n, packet->pts);
-            sizes->push_back(packet->n_filled_len);
+            packets->emplace_back(packet->p_buffer,
+                                  packet->p_buffer + packet->n_filled_len);
             svt_av2_enc_release_out_buffer(&packet);
         }
         SvtBufferHeaderType eos{};
         eos.size = sizeof(eos);
         eos.flags = SVT_BUFFERFLAG_EOS;
-        eos.pic_type = SVT_AV2_INVALID_PICTURE;
-        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle_, &eos));
+        eos.pic_type =
+            eos_private ? SVT_AV2_KEY_PICTURE : SVT_AV2_INVALID_PICTURE;
+        eos.p_app_private = eos_private;
+        ASSERT_EQ(eos_private ? SVT_ErrorBadParameter : SVT_ErrorNone,
+                  svt_av2_enc_send_picture(handle_, &eos));
         for (bool done = false; !done;) {
             SvtBufferHeaderType *packet = nullptr;
             ASSERT_EQ(SVT_ErrorNone,
@@ -120,14 +125,61 @@ class RtcPresetTest : public ::testing::TestWithParam<int> {};
 TEST_P(RtcPresetTest, OnePacketPerPicture) {
     Encoder encoder;
     ASSERT_NO_FATAL_FAILURE(encoder.create((int8_t)GetParam()));
-    std::vector<uint32_t> sizes;
-    ASSERT_NO_FATAL_FAILURE(encoder.encode(&sizes));
-    ASSERT_EQ(kFrames, sizes.size());
-    for (const uint32_t size : sizes)
-        EXPECT_GT(size, 0u);
+    std::vector<std::vector<uint8_t>> packets;
+    ASSERT_NO_FATAL_FAILURE(encoder.encode(&packets));
+    ASSERT_EQ(kFrames, packets.size());
+    for (const std::vector<uint8_t> &packet : packets)
+        EXPECT_FALSE(packet.empty());
 }
 
 INSTANTIATE_TEST_SUITE_P(Rtc, RtcPresetTest, ::testing::Range(7, 13));
+
+TEST(RtcThreadsTest, SameOutputAtEveryLevelOfParallelism) {
+    std::vector<std::vector<uint8_t>> expected;
+    for (uint32_t lp = 2; lp <= 6; ++lp) {
+        Encoder encoder;
+        ASSERT_NO_FATAL_FAILURE(encoder.create(12));
+        encoder.config.level_of_parallelism = lp;
+        std::vector<std::vector<uint8_t>> packets;
+        ASSERT_NO_FATAL_FAILURE(encoder.encode(&packets));
+        if (lp == 2)
+            expected = packets;
+        else
+            EXPECT_TRUE(expected == packets) << "level of parallelism " << lp;
+    }
+}
+
+TEST(RtcSettingsTest, HierarchicalLevelsCanBeSetAgain) {
+    std::vector<std::vector<uint8_t>> expected, packets;
+    for (const bool flat_first : {false, true}) {
+        Encoder encoder;
+        ASSERT_NO_FATAL_FAILURE(encoder.create(12));
+        if (flat_first) {
+            encoder.config.hierarchical_levels = 0;
+            ASSERT_EQ(SVT_ErrorNone, encoder.set_parameter());
+        }
+        encoder.config.hierarchical_levels = 2;
+        ASSERT_NO_FATAL_FAILURE(
+            encoder.encode(flat_first ? &packets : &expected));
+    }
+    EXPECT_TRUE(expected == packets);
+}
+
+// The change is refused, and the stream still ends
+TEST(RtcSettingsTest, RefusesResolutionChangeWithEndOfStream) {
+    SvtAv2InputPicDef size{};
+    size.input_luma_width = kWidth / 2;
+    size.input_luma_height = kHeight / 2;
+    SvtPrivDataNode node{};
+    node.node_type = RES_CHANGE_EVENT;
+    node.data = &size;
+    node.size = sizeof(size);
+    Encoder encoder;
+    ASSERT_NO_FATAL_FAILURE(encoder.create(12));
+    std::vector<std::vector<uint8_t>> packets;
+    ASSERT_NO_FATAL_FAILURE(encoder.encode(&packets, &node));
+    EXPECT_EQ(kFrames, packets.size());
+}
 
 TEST(RtcSettingsTest, RefusesWhatItDoesNotSupport) {
     using Change = void (*)(Encoder *);
