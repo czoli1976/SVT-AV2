@@ -4091,9 +4091,18 @@ static bool get_pd0_block_info(const AV2_COMMON* const cm, const ModeDecisionCon
     bool    found    = false;
     Pd0Info last_pd0 = {.bsize = BLOCK_INVALID};
 
-    for (int row = mi_row; row < mi_row_end; row++) {
-        for (int col = mi_col; col < mi_col_end; col++) {
+    // The combination below does not depend on the order of the records or on their number: step over the other 4x4
+    // units of square blocks, that are aligned to their size
+    int row_step;
+    int col_step;
+    for (int row = mi_row; row < mi_row_end; row += row_step) {
+        row_step = mi_row_end - row;
+        for (int col = mi_col; col < mi_col_end; col += col_step) {
             const Pd0Info pd0_info = ctx->pd0_info[pd0_decision_index(ctx, row, col)];
+            const int     pd0_size = pd0_info.bsize == BLOCK_INVALID ? 1 : mi_size_wide[pd0_info.bsize];
+            const bool    square   = pd0_info.bsize != BLOCK_INVALID && pd0_size == mi_size_high[pd0_info.bsize];
+            col_step               = square ? pd0_size - (col & (pd0_size - 1)) : 1;
+            row_step               = MIN(row_step, square ? pd0_size - (row & (pd0_size - 1)) : 1);
             // The 4x4 units of one block hold the same record: count it once
             if (pd0_info.bsize == BLOCK_INVALID ||
                 (pd0_info.bsize == last_pd0.bsize && pd0_info.refine_up == last_pd0.refine_up &&
