@@ -89,6 +89,7 @@ static void mode_decision_context_dctor(Ptr p) {
     SVT_FREE_ALIGNED_ARRAY(obj->cwp_pred8[0]);
     SVT_FREE_ALIGNED_ARRAY(obj->cwp_pred8[1]);
     SVT_FREE_ARRAY(obj->dlk_rd_mi_save);
+    SVT_FREE_ALIGNED(obj->ifs_pred);
     SVT_FREE_ARRAY(obj->fast_cand_array);
     SVT_FREE_ARRAY(obj->mode_cache);
     SVT_FREE_2D(obj->injected_mvs);
@@ -794,6 +795,9 @@ SvtErrorType svt_aom_mode_decision_context_ctor(ModeDecisionContext* ctx, Sequen
         }
         SVT_MALLOC(ctx->diffwtd_seg_mask, sb_size * sb_size * sizeof(ctx->diffwtd_seg_mask[0]));
     }
+
+    ctx->ifs_pred_stride = sb_size;
+    SVT_MALLOC_ALIGNED(ctx->ifs_pred, 3 * sb_size * sb_size * sample_bytes);
 
     // Fast Candidate Array
     uint16_t max_can_count = svt_aom_get_max_can_count(enc_mode);
