@@ -716,6 +716,10 @@ typedef struct InterPuParams {
     bool       is_tip_pred;
     bool       ifs_runs;
     bool       bawp_stage;
+    // cand_bf->pred already holds the luma prediction of the default filter
+    bool luma_built;
+    // The filter search leaves the final prediction in xd->plane[].dst
+    bool ifs_keeps_pred;
 } InterPuParams;
 
 static void tip_frame_copy_plane(const YV12_BUFFER_CONFIG* tip, int lbd_tip, int p, int x, int y, int w, int h,
@@ -1019,24 +1023,45 @@ static void inter_pu_prediction_lbd(ModeDecisionContext* ctx, PictureControlSet*
         int64_t ifs_rd                   = INT64_MAX;
         int     ifs_switchable_rate      = 0;
         int     ifs_skip_build_pred      = 0;
+        // The filters after the default one predict in a buffer of their own, so that the best prediction is kept
+        BufferSetLbd tmp_dst = *pred_dst;
+        for (int plane = 0; pu->ifs_keeps_pred && plane <= pu->plane_to; ++plane) {
+            tmp_dst.plane[plane] = (uint8_t*)ctx->ifs_pred +
+                (size_t)plane * ctx->ifs_pred_stride * ctx->ifs_pred_stride;
+            tmp_dst.stride[plane] = ctx->ifs_pred_stride;
+        }
         assert(pu->plane_from == AVM_PLANE_Y);
         av2_interpolation_filter_search_lbd(x,
                                             pcs->ppcs->av2_cm,
                                             pu->bsize,
-                                            pred_dst,
+                                            &tmp_dst,
                                             pred_dst,
                                             &ifs_rd,
                                             &ifs_switchable_rate,
                                             &ifs_skip_build_pred,
                                             &ifs_args,
                                             INT64_MAX,
-                                            pu->plane_to + 1);
+                                            pu->plane_to + 1,
+                                            pu->luma_built);
         const InterpFilter ifs_best = xd->mi[0]->interp_fltr;
         cand->mbmi.interp_fltr      = ifs_best;
         cand_bf->fast_luma_rate += ifs_switchable_rate;
+        if (pu->ifs_keeps_pred && xd->plane[0].dst.buf8 == tmp_dst.plane[0]) {
+            for (int plane = 0; plane <= pu->plane_to; ++plane) {
+                const struct macroblockd_plane* pd = &xd->plane[plane];
+                for (int r = 0; r < pd->height; ++r) {
+                    svt_memcpy(dst.plane[plane] + (size_t)r * dst.stride[plane],
+                               tmp_dst.plane[plane] + (size_t)r * tmp_dst.stride[plane],
+                               (size_t)pd->width);
+                }
+            }
+        }
+        for (int plane = 0; pu->ifs_keeps_pred && plane <= pu->plane_to; ++plane) {
+            aim_xd_dst8_to_cand_pred(xd, cand_bf, plane);
+        }
     }
 
-    if (!tip_frame_copy(pcs, ctx, cand_bf, xd, pu)) {
+    if (!pu->ifs_keeps_pred && !tip_frame_copy(pcs, ctx, cand_bf, xd, pu)) {
         av2_enc_build_inter_predictor_lbd(
             pcs->ppcs->av2_cm, xd, xd->mi_row, xd->mi_col, pred_dst, pu->bsize, pu->plane_from, pu->plane_to);
     }
@@ -1076,6 +1101,14 @@ static void inter_pu_prediction_lbd(ModeDecisionContext* ctx, PictureControlSet*
         apply_ibc_morph_pred_lbd(
             pcs, ctx, cand_bf, xd, pu->bsize, recon->y_buffer, recon->y_stride, recon->width, recon->height);
     }
+}
+
+// A single-reference translation: the block, the reference, the MV and the filter give the prediction
+bool is_plain_single_pred(const MACROBLOCKD* xd, const MB_MODE_INFO* mi) {
+    return is_inter_mode(mi->mode) && mi->mode != WARPMV && mi->ref_frame[1] == NONE_FRAME &&
+        !is_tip_ref_frame(mi->ref_frame[0]) && mi->motion_mode == SIMPLE_TRANSLATION && !is_interintra_pred(mi) &&
+        !mi->bawp_flag[0] && !mi->refinemv_flag && !mi->use_intrabc[xd->tree_type == CHROMA_PART] &&
+        !is_nontrans_global_motion(xd, mi);
 }
 
 // 10-bit encodes predict at 16 bits, straight into cand_bf->pred, IntraBC from the 16-bit recon. xd holds the 16-bit
@@ -1171,32 +1204,51 @@ static void inter_pu_prediction_hbd(ModeDecisionContext* ctx, PictureControlSet*
 
     // Interpolation filter search (AVM). Runs at the IFS MD stage on switchable frames.
     if (pu->ifs_runs) {
-        MACROBLOCK* x = ctx->av2x;
-        // tmp_dst == orig_dst == the 16-bit pred buffer: the search's ping-pong
-        // scratch is throwaway because the final prediction is rebuilt below.
+        MACROBLOCK*         x = ctx->av2x;
         HandleInterModeArgs ifs_args;
         ifs_args.interp_filter_stats_idx = 0;
         int64_t ifs_rd                   = INT64_MAX;
         int     ifs_switchable_rate      = 0;
         int     ifs_skip_build_pred      = 0;
+        // The filters after the default one predict in a buffer of their own, so that the best prediction is kept
+        BUFFER_SET tmp_dst = *pred_dst;
+        for (int plane = 0; pu->ifs_keeps_pred && plane <= pu->plane_to; ++plane) {
+            tmp_dst.plane[plane] = (uint16_t*)ctx->ifs_pred +
+                (size_t)plane * ctx->ifs_pred_stride * ctx->ifs_pred_stride;
+            tmp_dst.stride[plane] = ctx->ifs_pred_stride;
+        }
         assert(pu->plane_from == AVM_PLANE_Y);
         av2_interpolation_filter_search(x,
                                         pcs->ppcs->av2_cm,
                                         pu->bsize,
-                                        pred_dst,
+                                        &tmp_dst,
                                         pred_dst,
                                         &ifs_rd,
                                         &ifs_switchable_rate,
                                         &ifs_skip_build_pred,
                                         &ifs_args,
                                         INT64_MAX,
-                                        pu->plane_to + 1);
+                                        pu->plane_to + 1,
+                                        pu->luma_built);
         const InterpFilter ifs_best = xd->mi[0]->interp_fltr;
         cand->mbmi.interp_fltr      = ifs_best;
         cand_bf->fast_luma_rate += ifs_switchable_rate;
+        if (pu->ifs_keeps_pred && xd->plane[0].dst.buf == tmp_dst.plane[0]) {
+            for (int plane = 0; plane <= pu->plane_to; ++plane) {
+                const struct macroblockd_plane* pd = &xd->plane[plane];
+                for (int r = 0; r < pd->height; ++r) {
+                    svt_memcpy(dst.plane[plane] + (size_t)r * dst.stride[plane],
+                               tmp_dst.plane[plane] + (size_t)r * tmp_dst.stride[plane],
+                               (size_t)pd->width * sizeof(uint16_t));
+                }
+            }
+        }
+        for (int plane = 0; pu->ifs_keeps_pred && plane <= pu->plane_to; ++plane) {
+            aim_xd_dst16_to_cand_pred(xd, cand_bf, plane);
+        }
     }
 
-    if (!tip_frame_copy(pcs, ctx, cand_bf, xd, pu)) {
+    if (!pu->ifs_keeps_pred && !tip_frame_copy(pcs, ctx, cand_bf, xd, pu)) {
         av2_enc_build_inter_predictor(
             pcs->ppcs->av2_cm, xd, xd->mi_row, xd->mi_col, pred_dst, pu->bsize, pu->plane_from, pu->plane_to);
     }
@@ -1259,6 +1311,10 @@ SvtErrorType svt_aom_inter_pu_prediction_av2(uint8_t hbd_md, ModeDecisionContext
         av2_is_interp_needed(pcs->ppcs->av2_cm, xd) && !ibc_pred;
     const int plane_to = ctx->mds_do_chroma && xd->is_chroma_ref ? 2 : 0;
 
+    const MB_MODE_INFO* const mi = xd->mi[0];
+    // The predictions that can be kept: not those staged in another buffer, nor blended with a mask of the last one
+    const bool ifs_keeps_pred = ifs_runs && !mi->bawp_flag[0] && !is_interintra_pred(mi) &&
+        mi->interinter_comp.type != COMPOUND_DIFFWTD;
     const InterPuParams pu = {
         .bsize         = xd->mi[0]->sb_type[xd->tree_type == CHROMA_PART],
         .plane_from    = ctx->uv_inter_comp_only ? 1 : 0,
@@ -1269,6 +1325,9 @@ SvtErrorType svt_aom_inter_pu_prediction_av2(uint8_t hbd_md, ModeDecisionContext
         .is_tip_pred   = is_tip_pred,
         .ifs_runs      = ifs_runs,
         .bawp_stage    = xd->mi[0]->bawp_flag[0] > 0 && !ibc_pred && !is_tip_pred,
+        .luma_built    = ifs_runs && cand_bf->luma_pred_valid && cand_bf->luma_pred_filter == EIGHTTAP_REGULAR &&
+            cand_bf->luma_pred_mv.as_int == mi->mv[0].as_int && is_plain_single_pred(xd, mi),
+        .ifs_keeps_pred = ifs_keeps_pred,
     };
     // The only chroma-only inter prediction (uv_inter_comp_only) is the BAWP chroma search, never an IntraBC block
     assert(!pu.ibc_pred || pu.plane_from == AVM_PLANE_Y);
@@ -1302,6 +1361,10 @@ SvtErrorType svt_aom_inter_pu_prediction_av2(uint8_t hbd_md, ModeDecisionContext
     // A chroma-only prediction keeps the luma prediction, and so its flag
     if (!ctx->uv_inter_comp_only) {
         cand_bf->pred_without_opfl = xd->svt_opfl_skipped != 0 || ctx->tip_md0_approx;
+        cand_bf->luma_pred_skipped = false;
+        cand_bf->luma_pred_valid   = is_plain_single_pred(xd, mi);
+        cand_bf->luma_pred_filter  = mi->interp_fltr;
+        cand_bf->luma_pred_mv      = mi->mv[0];
     }
     xd->svt_skip_opfl = 0;
     return SVT_ErrorNone;

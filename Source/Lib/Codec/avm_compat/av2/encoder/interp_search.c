@@ -378,7 +378,7 @@ int64_t av2_interpolation_filter_search(
     MACROBLOCK *const x, const AV2_COMMON *const cm, BLOCK_SIZE bsize,
     const BUFFER_SET *const tmp_dst, const BUFFER_SET *const orig_dst,
     int64_t *const rd, int *const switchable_rate, int *skip_build_pred,
-    HandleInterModeArgs *args, int64_t ref_best_rd, const int num_planes) {
+    HandleInterModeArgs *args, int64_t ref_best_rd, const int num_planes, const bool luma_built) {
   assert(num_planes >= 1 && num_planes <= av2_num_planes(cm));
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -423,7 +423,7 @@ int64_t av2_interpolation_filter_search(
   // Do MC evaluation for default filter_type.
   // Luma MC
   interp_model_rd_eval(x, cm, bsize, orig_dst, AVM_PLANE_Y, AVM_PLANE_Y,
-                       &rd_stats_luma, *skip_build_pred);
+                       &rd_stats_luma, *skip_build_pred || luma_built);
 
 // #if CONFIG_COLLECT_RD_STATS == 3
 //   RD_STATS rd_stats_y;
@@ -690,7 +690,7 @@ int64_t av2_interpolation_filter_search_lbd(
     MACROBLOCK *const x, const AV2_COMMON *const cm, BLOCK_SIZE bsize,
     const BufferSetLbd *const tmp_dst, const BufferSetLbd *const orig_dst,
     int64_t *const rd, int *const switchable_rate, int *skip_build_pred,
-    HandleInterModeArgs *args, int64_t ref_best_rd, const int num_planes) {
+    HandleInterModeArgs *args, int64_t ref_best_rd, const int num_planes, const bool luma_built) {
   assert(num_planes >= 1 && num_planes <= av2_num_planes(cm));
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -735,7 +735,7 @@ int64_t av2_interpolation_filter_search_lbd(
   // Do MC evaluation for default filter_type.
   // Luma MC
   interp_model_rd_eval_lbd(x, cm, bsize, orig_dst, AVM_PLANE_Y, AVM_PLANE_Y,
-                       &rd_stats_luma, *skip_build_pred);
+                       &rd_stats_luma, *skip_build_pred || luma_built);
 
 // #if CONFIG_COLLECT_RD_STATS == 3
 //   RD_STATS rd_stats_y;
