@@ -137,19 +137,57 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
         return Rand(2) ? -abs_coeff : abs_coeff;
     }
 
+    // A CDF where one symbol takes nearly all of the probability, so that the
+    // others cost about as much as a symbol can.
+    template <size_t N>
+    void SkewCdf(avm_cdf_prob (&cdf)[N], int nsymbs) {
+        const int likely = Rand(nsymbs);
+        for (int i = 0; i < nsymbs - 1; ++i) {
+            cdf[i] = (avm_cdf_prob)(i < likely ? 32768 - 4 * (i + 1)
+                                               : 4 * (nsymbs - 1 - i));
+        }
+        cdf[nsymbs - 1] = 0;
+    }
+
+    // Coefficient costs near their upper limit.
+    void SkewCosts(int c) {
+        for (int t = 0; t < TX_SIZES; ++t) {
+            for (int i = 0; i < SIG_COEF_CONTEXTS_EOB; ++i) {
+                SkewCdf(fc_->coeff_base_eob_cdf[t][i], 3);
+                SkewCdf(fc_->coeff_base_lf_eob_cdf[t][i], LF_BASE_SYMBOLS - 1);
+            }
+            for (int q = 0; q < TCQ_CTXS; ++q) {
+                for (int i = 0; i < SIG_COEF_CONTEXTS; ++i)
+                    SkewCdf(fc_->coeff_base_cdf[t][i][q], 4);
+                for (int i = 0; i < LF_SIG_COEF_CONTEXTS; ++i)
+                    SkewCdf(fc_->coeff_base_lf_cdf[t][i][q], LF_BASE_SYMBOLS);
+            }
+        }
+        for (int i = 0; i < LEVEL_CONTEXTS; ++i)
+            SkewCdf(fc_->coeff_br_cdf[i], BR_CDF_SIZE);
+        for (int i = 0; i < LF_LEVEL_CONTEXTS; ++i)
+            SkewCdf(fc_->coeff_br_lf_cdf[i], BR_CDF_SIZE);
+        svt_av2_fill_coeff_costs(costs_[c], fc_, 1);
+    }
+
     // ties: rate weight 0..2 and tie coefficients, so that the tie-breaking
     // between zero, even, odd and new-eob candidates is exercised.
     // large: very low qindex and coefficients near the int16 limit, so the
     // trellis index reaches its INT16_MAX clamp.
+    // extreme: lambda near the limits of the 32-bit costs, any end of block
+    // rate, runs of coefficients over the whole range of the bit depth. Only
+    // for the whole search.
     void RunOne(TX_SIZE tx_size, const LV_MAP_COEFF_COST *txb_costs, bool ties,
-                bool large, bool small) {
+                bool large, bool small, bool extreme) {
         const int bwl = get_txb_bwl(tx_size);
         const int height = get_txb_high(tx_size);
         const int n = height << bwl;
         const int16_t *scan = get_scan(tx_size, DCT_DCT)->scan;
         const int log_scale = av2_get_tx_scale(tx_size) + 1;
 
-        const avm_bit_depth_t bd = Rand(2) ? AVM_BITS_10 : AVM_BITS_8;
+        const avm_bit_depth_t bd = extreme && Rand(3) == 0 ? AVM_BITS_12
+            : Rand(2)                                      ? AVM_BITS_10
+                                                           : AVM_BITS_8;
         const int qindex = large ? 1 + Rand(8) : 1 + Rand(255);
         dequant_[0] = av2_dc_quant_QTX(qindex, 0, 0, bd);
         dequant_[1] = av2_ac_quant_QTX(qindex, 0, 0, bd);
@@ -177,6 +215,29 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
             }
             block_eob_rate_[si] = (uint16_t)Rand(6000);
         }
+        if (extreme) {
+            const int max_coeff = (1 << (bd + 7)) - 1;
+            const int step = AVMMAX(dequant_[1] >> (3 + log_scale), 1);
+            const int max_run = 1 + Rand(24);
+            const int max_rate = Rand(2) ? 65536 : 6000;
+            for (int si = 0, run = 0, kind = 0; si < eob; ++si) {
+                if (run-- == 0) {
+                    run = Rand(max_run);
+                    kind = Rand(5);
+                }
+                int v = 0;
+                switch (kind) {
+                case 0: break;
+                case 1: v = Rand(3 * step); break;
+                case 2: v = 2 * step + Rand(3 * step); break;
+                case 3: v = Rand(64 * step); break;
+                default: v = max_coeff - Rand(1 + max_coeff / 8); break;
+                }
+                v = AVMMIN(v, max_coeff);
+                tcoeff_[scan[si]] = Rand(2) ? -v : v;
+                block_eob_rate_[si] = (uint16_t)Rand(max_rate);
+            }
+        }
         const int last = scan[eob - 1];
         if (tcoeff_[last] == 0) {
             tcoeff_[last] = AVMMAX(dequant_[last != 0] >> (2 + log_scale), 1);
@@ -191,6 +252,10 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
         p.tx_class = TX_CLASS_2D;
         p.sharpness = Rand(8) == 0;
         p.rdmult = ties ? Rand(3) : 64 + Rand(1 << 22);
+        if (extreme) {
+            const int limit = Rand(4) ? 1 << 21 : 1 << 18;
+            p.rdmult = limit - 1 - (Rand(2) ? 0 : Rand(limit / 2));
+        }
         p.log_scale = log_scale;
         p.dc_sign_ctx = Rand(DC_SIGN_CONTEXTS);
         p.scan = scan;
@@ -219,7 +284,11 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
         tcq_ctx_t ref_ctx = ctx;
         tcq_ctx_t tst_ctx = ctx;
         av2_trellis_loop_diagonal_st8_c(&p, eob - 2, 0, &ref_ctx, ref_trellis_);
-        p_.tst_func(&p, eob - 2, 0, &tst_ctx, tst_trellis_);
+        if (extreme) {
+            memcpy(tst_trellis_, ref_trellis_, sizeof(tst_trellis_));
+        } else {
+            p_.tst_func(&p, eob - 2, 0, &tst_ctx, tst_trellis_);
+        }
 
         // States that no path from a new eob reaches keep a placeholder in C
         // and the SIMD kernels may store something else there; they never win.
@@ -302,6 +371,9 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
             return;
         memset(tst_qcoeff_, 0, sizeof(tst_qcoeff_));
         memset(tst_dqcoeff_, 0, sizeof(tst_dqcoeff_));
+        // Both are outputs: a missing write must not pass.
+        tst_rate = -1;
+        tst_cost = -1;
         tcq_ctx_t search_ctx = ctx;
         const int search_eob = p_.search_func(&p,
                                               eob - 1,
@@ -328,7 +400,7 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
     // small: the short path of the search, for coefficients with the candidate
     // levels 0 to 2.
     void RunRandomTest(int iterations, bool ties, bool large = false,
-                       bool small = false) {
+                       bool small = false, bool extreme = false) {
         for (int t = 0; t < TX_SIZES_ALL; ++t) {
             const TX_SIZE tx_size = (TX_SIZE)t;
             const TX_SIZE txs_ctx = get_txsize_entropy_ctx(tx_size);
@@ -336,7 +408,9 @@ class AvmTrellisQuantTest : public ::testing::TestWithParam<TrellisLoopParam> {
                 const LV_MAP_COEFF_COST *txb_costs =
                     &costs_[c]->coeff_costs[txs_ctx][PLANE_TYPE_Y];
                 for (int iter = 0; iter < iterations; ++iter) {
-                    RunOne(tx_size, txb_costs, ties, large, small);
+                    if (extreme && iter % 50 == 0)
+                        SkewCosts(c);
+                    RunOne(tx_size, txb_costs, ties, large, small, extreme);
                     if (HasFatalFailure())
                         return;
                 }
@@ -377,6 +451,12 @@ TEST_P(AvmTrellisQuantTest, MatchesCOnLargeLevels) {
 
 TEST_P(AvmTrellisQuantTest, MatchesCOnSmallLevels) {
     RunRandomTest(200, false, false, true);
+}
+
+TEST_P(AvmTrellisQuantTest, SearchMatchesCOnExtremeCosts) {
+    if (!p_.search_func)
+        GTEST_SKIP() << "No whole search for this instruction set";
+    RunRandomTest(200, false, false, false, true);
 }
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(AvmTrellisQuantTest);
