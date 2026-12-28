@@ -70,6 +70,22 @@ void av2_predict_intra_block(const AV2_COMMON* cm, const MACROBLOCKD* xd, int wp
 // palettes. ref == NULL (ref_stride == 1): the neighbours
 // come from the SVT 8-bit neighbour arrays ([0] = top-left, [1..] = samples). ref != NULL: ref is the top-left sample
 // of the transform block in an 8-bit window (the staged MRL window when mrl_index > 0), with the neighbours around it.
+#define INTRA_EDGE_OFFSET 32
+#define INTRA_EDGE_SIZE (64 * 2 + 64)
+
+// Neighbour samples of a luma block, extended as the prediction needs them but not filtered
+typedef struct IntraEdgeCache {
+    DECLARE_ALIGNED(16, uint8_t, above[INTRA_EDGE_SIZE]);
+    DECLARE_ALIGNED(16, uint8_t, left[INTRA_EDGE_SIZE]);
+    int  n_top_px;
+    int  n_left_px;
+    bool valid;
+} IntraEdgeCache;
+
+bool av2_predict_intra_luma_cached_lbd(const AV2_COMMON* cm, const MACROBLOCKD* xd, TX_SIZE tx_size,
+                                       PREDICTION_MODE mode, int angle_delta, const uint8_t* top_neigh_array,
+                                       const uint8_t* left_neigh_array, uint8_t* dst, int dst_stride,
+                                       IntraEdgeCache* cache);
 void av2_predict_intra_block_lbd(const AV2_COMMON* cm, const MACROBLOCKD* xd, int wpx, int hpx, TX_SIZE tx_size,
                                  PREDICTION_MODE mode, int angle_delta, int use_palette, const uint8_t* ref,
                                  int ref_stride, uint8_t* dst, int dst_stride, int col_off, int row_off, int plane,
