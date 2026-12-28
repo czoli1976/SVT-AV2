@@ -56,6 +56,7 @@ typedef struct {
     int cdef_count; /*!< Number of CDEF sub-blocks in a filter block unit */
     int dir[CDEF_NBLOCKS][CDEF_NBLOCKS]; /*!< CDEF filter direction for all 8x8 sub-blocks*/
     int var[CDEF_NBLOCKS][CDEF_NBLOCKS]; /*!< variance of all 8x8 sub-blocks */
+    int dir_known; /*!< Whether dir and var are set for all the 8x8 sub-blocks of dlist */
 
     int dst_stride; /*!< CDEF destination buffer stride */
     int coffset; /*!< current filter block offset in a row */
