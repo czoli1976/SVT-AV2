@@ -3153,6 +3153,8 @@ void svt2_generate_mvp_table(ModeDecisionContext* ctx, PictureControlSet* pcs) {
     MACROBLOCK* const       x  = ctx->av2x;
     MACROBLOCKD* const      xd = &x->e_mbd;
 
+    memset(ctx->drl_choice, 0, sizeof(ctx->drl_choice));
+
     //each blk takes a clean snapshot of the ref_mv_bank and warp_param_bank at the start of the block before being updated below
     snapshot_blk_banks(ctx, ctx->blk_ptr);
 

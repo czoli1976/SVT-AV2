@@ -446,6 +446,17 @@ int av2_choose_best_mvref(const AV2_COMMON* const cm, ModeDecisionContext* ctx, 
                                             mbmi->use_amvd,
                                             mbmi->skip_mode);
 
+    // The ME, PME and NEWMV steps of a block often ask for the same MV
+    DrlChoice* memo = NULL;
+    if (mbmi->mode == NEWMV && !has_second_ref(mbmi) && !mbmi->use_amvd && !mbmi->skip_mode &&
+        mbmi->ref_frame[0] >= 0 && mbmi->ref_frame[0] < INTER_REFS_PER_FRAME &&
+        mbmi->pb_mv_precision >= MV_PRECISION_QTR_PEL) {
+        memo = &ctx->drl_choice[mbmi->ref_frame[0]];
+        if (memo->valid && memo->mv == mbmi->mv[0].as_int && memo->precision == mbmi->pb_mv_precision) {
+            return memo->drl_idx;
+        }
+    }
+
     // At half-pel and quarter-pel precision, the MV is only compliant with the phase of the ref_mv
     // (make_mv_precision_compliant() is applied once the DRL entry is selected), so cost each DRL entry with its phase
     const int_mv saved_mv[2] = {mbmi->mv[0], mbmi->mv[1]};
@@ -473,6 +484,10 @@ int av2_choose_best_mvref(const AV2_COMMON* const cm, ModeDecisionContext* ctx, 
     }
     mbmi->mv[0] = saved_mv[0];
     mbmi->mv[1] = saved_mv[1];
+    if (memo) {
+        *memo = (DrlChoice){
+            .mv = saved_mv[0].as_int, .precision = mbmi->pb_mv_precision, .drl_idx = (uint8_t)best_drli, .valid = 1};
+    }
     return best_drli;
 }
 
