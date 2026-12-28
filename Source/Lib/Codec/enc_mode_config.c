@@ -7971,6 +7971,10 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
 
         // legacy levels: any non-zero = full search
         dlf_level = get_dlf_level_rtc(pcs, dlf_enc_mode, is_not_last_layer, (pcs->temporal_layer_index == 0)) ? 1 : 0;
+        // deblocking strength from q, without a search
+        if (!dlf_level && dlf_enc_mode >= ENC_M12) {
+            dlf_level = 4;
+        }
     }
     svt_aom_set_dlf_controls(pcs->ppcs, dlf_level);
 }
