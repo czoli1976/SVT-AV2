@@ -1402,7 +1402,7 @@ enum {
 
 #define IBP_WEIGHT_MAX (1 << IBP_WEIGHT_SHIFT)
 #define IBP_WEIGHT_REF IBP_WEIGHT_MAX
-typedef uint16_t IbpWeightsType;
+typedef uint8_t IbpWeightsType;
 
 /*!\enum Warp projection type
  * \brief This enumeration defines various warp projection type supported
