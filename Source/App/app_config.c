@@ -1134,8 +1134,12 @@ ConfigDescription config_entry_intra_refresh[] = {
     {NULL, NULL}};
 
 ConfigDescription config_entry_specific[] = {
-    {TILE_ROW_TOKEN, "Number of tile rows to use, `TileRow == log2(x)`, default is 0 [0-6]"},
-    {TILE_COL_TOKEN, "Number of tile columns to use, `TileCol == log2(x)`, default is 0 [0-4]"},
+    {TILE_ROW_TOKEN,
+     "Number of tile rows to use, `TileRow == log2(x)`, default is -1 [-1: not set, chosen by the "
+     "encoder with --rtc 1, 0-6]"},
+    {TILE_COL_TOKEN,
+     "Number of tile columns to use, `TileCol == log2(x)`, default is -1 [-1: not set, chosen by the "
+     "encoder with --rtc 1, 0-4]"},
 
     // DLF
     {LOOP_FILTER_ENABLE, "Deblocking loop filter control, default is 1 [0-2]"},
