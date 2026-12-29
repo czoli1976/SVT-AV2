@@ -2254,6 +2254,34 @@ class AvmLbdInvTxfmTest : public ::testing::TestWithParam<AvmLbdInvTxfmParam> {
         }
     }
 
+    // DCT_DCT with every coefficient but the DC at zero, and with no
+    // coefficient at all: the kernels can have a shortcut for it
+    void run_dc_only() {
+        static const int kDc[] = {
+            0, 1, 2, 3, 7, 8, 31, 64, 100, 255, 1000, 4095, 16384, 32767};
+        TxfmParam p;
+        memset(&p, 0, sizeof(p));
+        p.bd = 8;
+        p.primary_tx_type = DCT_DCT;
+        p.eob = 1;
+        for (int tx = 0; tx < TX_SIZES_ALL; ++tx) {
+            p.tx_size = (TX_SIZE)tx;
+            p.tx_set_type = av2_get_ext_tx_set_type((TX_SIZE)tx, 0, 0);
+            for (const int dc : kDc) {
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    fill(false, 4);
+                    memset(coeff_, 0, sizeof(coeff_));
+                    coeff_[0] = sign * dc;
+                    ref_(coeff_, dst16_, kStride, &p);
+                    inv_(coeff_, dst8_, kStride, &p);
+                    expect_dst("dc only", tx, DCT_DCT);
+                    if (HasFatalFailure())
+                        return;
+                }
+            }
+        }
+    }
+
   protected:
     static const int kStride = 64;
     SVTRandom rnd_;
@@ -2274,10 +2302,21 @@ TEST_P(AvmLbdInvTxfmTest, ExtremeTest) {
     run(true);
 }
 
+TEST_P(AvmLbdInvTxfmTest, DcOnlyTest) {
+    run_dc_only();
+}
+
 INSTANTIATE_TEST_SUITE_P(C, AvmLbdInvTxfmTest,
                          ::testing::Values(std::make_tuple(
                              (uint64_t)0, inv_txfm_lbd_c,
                              av2_lossless_inv_idtx_add_lbd_c, inv_txfm_c)));
+
+#ifdef ARCH_AARCH64
+INSTANTIATE_TEST_SUITE_P(NEON, AvmLbdInvTxfmTest,
+                         ::testing::Values(std::make_tuple(
+                             (uint64_t)SVT_CPU_FLAGS_NEON, inv_txfm_lbd_neon,
+                             av2_lossless_inv_idtx_add_lbd_c, inv_txfm_c)));
+#endif  // ARCH_AARCH64
 
 #ifdef ARCH_X86_64
 INSTANTIATE_TEST_SUITE_P(AVX2, AvmLbdInvTxfmTest,

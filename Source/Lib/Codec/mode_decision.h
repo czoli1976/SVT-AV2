@@ -91,6 +91,12 @@ typedef struct ModeDecisionCandidateBuffer {
     // The luma prediction was built without the optical-flow refinement (ctx->mds_skip_opfl): the first full
     // loop that uses the refinement re-predicts it
     bool pred_without_opfl;
+    // MDS0 took the distortion of PD_PASS_0 and did not predict: the first full loop predicts
+    bool luma_pred_skipped;
+    // Set when pred holds the luma prediction of a single-reference translation with this MV and filter
+    bool         luma_pred_valid;
+    InterpFilter luma_pred_filter;
+    int_mv       luma_pred_mv;
     // Decoder work bias of the last luma prediction (RefinemvCtrls::srch_bias/exit_bias), in per mille of the
     // candidate cost; kept for the stages that reuse the prediction
     uint16_t refinemv_bias;
@@ -122,6 +128,12 @@ uint32_t     svt_aom_product_full_mode_decision(PictureControlSet* pcs, struct M
                                                 ModeDecisionCandidateBuffer** buffer_ptr_array,
                                                 uint32_t candidate_total_count, uint32_t* best_candidate_index_array);
 
+// Make the angular intra candidate of an entry of the mode list of the block (ModeDecisionContext.defer_angular_cands)
+void fill_angular_cand(const struct ModeDecisionContext* ctx, ModeDecisionCandidate* cand, uint8_t y_mode_idx);
+// Positions of a set of joint modes in the y mode list of the block
+uint64_t svt_av2_y_mode_positions(const struct ModeDecisionContext* ctx, uint64_t joint_modes);
+// Angle deltas +-1, +-2 and +-3 (bits 0 to 2) of a directional mode that the intra candidates include
+uint8_t svt_av2_injected_angle_deltas(const struct ModeDecisionContext* ctx, uint8_t mode);
 void svt_av2_inject_mrl_candidates(PictureControlSet* pcs, struct ModeDecisionContext* ctx, uint32_t base_idx,
                                    uint32_t* cand_total_cnt);
 void generate_md_stage_0_cand(PictureControlSet* pcs, struct ModeDecisionContext* ctx,

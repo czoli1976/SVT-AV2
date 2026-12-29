@@ -124,10 +124,10 @@ static AVM_INLINE void estimate_ref_frame_costs(const AV2_COMMON* cm, const MACR
 
     // If compound is allowed, get rate cost for compound refs
     if (cm->current_frame.reference_mode != SINGLE_REFERENCE) {
-        for (int i = 0; i < MAX_COMPOUND_REF_INDEX; i++) {
-            for (int j = 0; j < MAX_COMPOUND_REF_INDEX; j++) {
-                ref_costs_comp[i][j] = INT_MAX;
-            }
+        // One fill of the whole table: the compiler makes a library call per row out of two nested loops
+        unsigned int* const costs = &ref_costs_comp[0][0];
+        for (int i = 0; i < MAX_COMPOUND_REF_INDEX * MAX_COMPOUND_REF_INDEX; i++) {
+            costs[i] = INT_MAX;
         }
 
         int use_same_ref_comp = cm->ref_frames_info.num_same_ref_compound > 0;

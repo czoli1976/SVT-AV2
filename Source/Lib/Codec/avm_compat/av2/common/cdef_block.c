@@ -344,7 +344,8 @@ void av2_cdef_find_dirs(const uint16_t* in, cdef_list* dlist, int var[CDEF_NBLOC
 
 void av2_cdef_filter_fb(uint8_t* dst8, uint16_t* dst16, int dstride, uint16_t* in, int xdec, int ydec,
                         int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int* dirinit, int var[CDEF_NBLOCKS][CDEF_NBLOCKS], int pli,
-                        cdef_list* dlist, int cdef_count, int level, int sec_strength, int damping, int coeff_shift) {
+                        cdef_list* dlist, int cdef_count, int level, int sec_strength, int damping, int coeff_shift,
+                        int dir_known) {
     assert(dst8 == NULL);
     (void)dst8;
     int       bi;
@@ -373,7 +374,7 @@ void av2_cdef_filter_fb(uint8_t* dst8, uint16_t* dst16, int dstride, uint16_t* i
         return;
     }
 
-    if (pli == 0) {
+    if (pli == 0 && !dir_known) {
         if (!dirinit || !*dirinit) {
             avm_av2_cdef_find_dir(in, dlist, var, cdef_count, coeff_shift, dir);
             if (dirinit) {

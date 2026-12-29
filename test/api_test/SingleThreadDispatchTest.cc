@@ -15,8 +15,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if CONFIG_SINGLE_THREAD_KERNEL
@@ -1359,6 +1361,65 @@ TEST(SingleThreadActivationTest,
     encoder.Shutdown();
 }
 
+// lp 1 runs the kernels inside the API calls: a sender and a receiver thread
+// must get the same stream as one thread that does both.
+TEST(SingleThreadActivationTest, SendAndReceiveFromTwoThreads) {
+    constexpr uint32_t kFrames = 60;
+    constexpr uint32_t kMaxPending = 4;
+    std::vector<uint8_t> expected;
+    ASSERT_NO_FATAL_FAILURE(Encode(EncodeCase{LOW_DELAY, kFrames},
+                                   /*level_of_parallelism=*/1,
+                                   &expected));
+
+    EncoderInstance encoder;
+    ASSERT_NO_FATAL_FAILURE(
+        ConfigureEncoder(&encoder, LOW_DELAY, /*level_of_parallelism=*/1));
+    std::vector<uint8_t> output;
+    std::atomic<uint32_t> received{0};
+    std::atomic<bool> receiver_done{false};
+    SvtErrorType receive_status = SVT_ErrorNone;
+    std::thread receiver([&] {
+        for (bool eos = false; !eos;) {
+            SvtBufferHeaderType *packet = nullptr;
+            receive_status = svt_av2_enc_get_packet(
+                encoder.handle(), &packet, /*pic_send_done=*/0);
+            if (receive_status == SVT_NoErrorEmptyQueue) {
+                std::this_thread::yield();
+                continue;
+            }
+            if (receive_status != SVT_ErrorNone)
+                break;
+            AppendPacket(*packet, &output);
+            eos = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
+            svt_av2_enc_release_out_buffer(&packet);
+            ++received;
+        }
+        receiver_done = true;
+    });
+
+    TestVideoSource source;
+    SvtErrorType send_status = SVT_ErrorNone;
+    for (uint32_t n = 0; n < kFrames && send_status == SVT_ErrorNone; ++n) {
+        while (n - received >= kMaxPending && !receiver_done)
+            std::this_thread::yield();
+        SvtBufferHeaderType input = MakeInput(&source, n);
+        send_status = svt_av2_enc_send_picture(encoder.handle(), &input);
+    }
+    SvtBufferHeaderType eos{};
+    eos.size = sizeof(eos);
+    eos.flags = SVT_BUFFERFLAG_EOS;
+    eos.pic_type = SVT_AV2_INVALID_PICTURE;
+    const SvtErrorType eos_status =
+        svt_av2_enc_send_picture(encoder.handle(), &eos);
+    receiver.join();
+
+    EXPECT_EQ(SVT_ErrorNone, send_status);
+    EXPECT_EQ(SVT_ErrorNone, eos_status);
+    EXPECT_EQ(SVT_ErrorNone, receive_status);
+    EXPECT_EQ(expected, output);
+    encoder.Shutdown();
+}
+
 TEST(SingleThreadActivationTest, GetPacketDrainsQueuedOutputBeforePumping) {
     EncoderInstance encoder;
     ASSERT_NO_FATAL_FAILURE(
@@ -1516,7 +1577,10 @@ INSTANTIATE_TEST_SUITE_P(
                       MakeRaMultiMiniGopEosCase(), MakeAllIntraCase(),
                       MakeStressCase("LowDelayHl3FastDelayedDrain", LOW_DELAY,
                                      17, 3, 11, SVT_AV2_RC_MODE_CQP_OR_CRF, 0,
-                                     false, 0, 0, false, 0, false)),
+                                     false, 0, 0, false, 0, false),
+                      MakeStressCase("LowDelayFlatCbr", LOW_DELAY, 17, 0, 11,
+                                     SVT_AV2_RC_MODE_CBR, 0, false, 0, 0, false,
+                                     0, true)),
     CaseName);
 
 }  // namespace

@@ -1568,6 +1568,42 @@ static AVM_FORCE_INLINE int warehouse_efficients_txb_skip(
   return cost;
 }
 //
+// Cost of the levels and signs at the scan positions of a 2D block from first down to last (at least 1), that are all in
+// the low-frequency region (lf) or all outside of it
+static AVM_FORCE_INLINE int cost_2d_levels(const LV_MAP_COEFF_COST* const coeff_costs, const tran_low_t* const qcoeff,
+                                           const int16_t* const scan, const int8_t* const coeff_contexts,
+                                           const uint8_t* const levels, const int bwl, const int first, const int last,
+                                           const bool luma, const bool lf, int* hr_level_avg, int* hr_level) {
+    const int max_level = lf ? LF_BASE_SYMBOLS - 1 : 3;
+    int       cost      = 0;
+    int       num_nz    = 0;
+    for (int c = first; c >= last; --c) {
+        const int pos       = scan[c];
+        const int coeff_ctx = coeff_contexts[pos];
+        const int level     = abs(qcoeff[pos]);
+        const int base      = AVMMIN(level, max_level);
+        cost += luma ? (lf ? coeff_costs->base_lf_cost[coeff_ctx][0][base] : coeff_costs->base_cost[coeff_ctx][0][base])
+                     : (lf ? coeff_costs->base_lf_cost_uv[coeff_ctx][base] : coeff_costs->base_cost_uv[coeff_ctx][base]);
+        num_nz += level != 0;
+        if (UNLIKELY(level > (lf ? LF_NUM_BASE_LEVELS : NUM_BASE_LEVELS))) {
+            if (luma && lf) {
+                const int ctx = get_br_lf_ctx(levels, pos, bwl, TX_CLASS_2D);
+                cost += get_br_lf_cost(level, coeff_costs->lps_lf_cost[ctx], *hr_level_avg, hr_level);
+            } else if (luma) {
+                const int ctx = get_br_ctx(levels, pos, bwl, TX_CLASS_2D);
+                cost += get_br_cost(level, coeff_costs->lps_cost[ctx], *hr_level_avg, hr_level);
+            } else if (lf) {
+                cost += get_br_lf_cost_uv(level, *hr_level_avg, hr_level);
+            } else {
+                const int ctx = get_br_ctx_chroma(levels, pos, bwl, TX_CLASS_2D);
+                cost += get_br_cost(level, coeff_costs->lps_cost_uv[ctx], *hr_level_avg, hr_level);
+            }
+            *hr_level_avg = (*hr_level_avg + *hr_level) >> 1;
+        }
+    }
+    return cost + num_nz * av2_cost_literal(1);
+}
+
 static AVM_FORCE_INLINE int warehouse_efficients_txb(
     const AV2_COMMON* cm, const MACROBLOCK* x, const int plane, const int block, const TX_SIZE tx_size,
     const TXB_CTX* const txb_ctx, const struct macroblock_plane* p, const int eob, const PLANE_TYPE plane_type,
@@ -1699,7 +1735,32 @@ static AVM_FORCE_INLINE int warehouse_efficients_txb(
     const int (*base_cost_uv)[8]                      = coeff_costs->base_cost_uv;
 
     int hr_level_avg = hr_level >> 1;
-    for (c = eob - 2; c >= 1; --c) {
+    c                = eob - 2;
+    if (tx_class == TX_CLASS_2D) {
+        // The scan follows the diagonals, so the low-frequency positions come first in it (only DC in chroma)
+        const int lf_end = plane == 0 ? LF_2D_LIM * (LF_2D_LIM + 1) / 2 : 1;
+        if (plane == 0) {
+            cost += cost_2d_levels(
+                coeff_costs, qcoeff, scan, coeff_contexts, levels, bwl, c, lf_end, true, false, &hr_level_avg, &hr_level);
+            cost += cost_2d_levels(coeff_costs,
+                                   qcoeff,
+                                   scan,
+                                   coeff_contexts,
+                                   levels,
+                                   bwl,
+                                   AVMMIN(c, lf_end - 1),
+                                   1,
+                                   true,
+                                   true,
+                                   &hr_level_avg,
+                                   &hr_level);
+        } else {
+            cost += cost_2d_levels(
+                coeff_costs, qcoeff, scan, coeff_contexts, levels, bwl, c, lf_end, false, false, &hr_level_avg, &hr_level);
+        }
+        c = 0;
+    }
+    for (; c >= 1; --c) {
         const int        pos       = scan[c];
         const int        coeff_ctx = coeff_contexts[pos];
         const tran_low_t v         = qcoeff[pos];
@@ -3718,7 +3779,7 @@ static void update_tx_type_count(/*const AV2_COMP *cpi,*/ const AV2_COMMON *cm,
   //}
 
   if (xd->lossless[mbmi->segment_id]) {
-    if (is_inter && tx_size == TX_4X4) {
+    if (allow_update_cdf && is_inter && tx_size == TX_4X4) {
       update_cdf(xd->tile_ctx->lossless_inter_tx_type_cdf,
                  tx_type.primary_tx == IDTX, 2);
     }

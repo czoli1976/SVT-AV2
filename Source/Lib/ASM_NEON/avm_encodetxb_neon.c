@@ -749,3 +749,74 @@ void av2_get_nz_map_contexts_neon(const uint8_t *const levels,
 #endif
 
 /* clang-format on */
+
+// Contexts of the 2D luma transform blocks: one row of the block at a time, up to the diagonal of the last coefficient (the
+// scan follows the diagonals). Every position is written, the caller reads only those of the scan.
+void av2_get_nz_map_contexts_neon(const uint8_t* const levels, const int16_t* const scan, const uint16_t eob,
+                                  const TX_SIZE tx_size, const TX_CLASS tx_class, int8_t* const coeff_contexts,
+                                  const int plane) {
+    if (tx_class != TX_CLASS_2D || plane > 0 || eob < 8) {
+        av2_get_nz_map_contexts_c(levels, scan, eob, tx_size, tx_class, coeff_contexts, plane);
+        return;
+    }
+    const int width  = AVMMIN(tx_size_wide[tx_size], 32);
+    const int height = AVMMIN(tx_size_high[tx_size], 32);
+    const int bwl    = AVMMIN(tx_size_wide_log2[tx_size], 5);
+    const int stride = width + TX_PAD_HOR;
+
+    const int last      = scan[eob - 1];
+    const int last_diag = (last >> bwl) + (last & (width - 1));
+
+    static const uint8_t iota[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    // Clamp and offset of the low-frequency diagonals 0 to 3
+    static const uint8_t lf_max[16] = {8, 6, 4, 4};
+    static const uint8_t lf_off[16] = {0, 9, 16, 16};
+    const uint8x16_t     v_iota     = vld1q_u8(iota);
+    const uint8x16_t     v_lf_max   = vld1q_u8(lf_max);
+    const uint8x16_t     v_lf_off   = vld1q_u8(lf_off);
+    const uint8x16_t     v3         = vdupq_n_u8(3);
+    const uint8x16_t     v4         = vdupq_n_u8(4);
+    const uint8x16_t     v5         = vdupq_n_u8(5);
+    const int            rows       = AVMMIN(height, last_diag + 1);
+
+    for (int r = 0; r < rows; r++) {
+        const uint8_t* const l    = levels + r * stride;
+        int8_t* const        out  = coeff_contexts + r * width;
+        const int            cols = AVMMIN(width, last_diag - r + 1);
+        for (int c = 0; c < cols; c += 16) {
+            const uint8x16_t n0   = vld1q_u8(l + c + 1);
+            const uint8x16_t n1   = vld1q_u8(l + c + stride);
+            const uint8x16_t n2   = vld1q_u8(l + c + stride + 1);
+            const uint8x16_t n3   = vld1q_u8(l + c + 2);
+            const uint8x16_t n4   = vld1q_u8(l + c + 2 * stride);
+            const uint8x16_t diag = vaddq_u8(v_iota, vdupq_n_u8((uint8_t)(r + c)));
+
+            uint8x16_t mag = vaddq_u8(vminq_u8(n0, v3), vminq_u8(n1, v3));
+            mag            = vaddq_u8(mag, vaddq_u8(vminq_u8(n2, v3), vminq_u8(n3, v3)));
+            mag            = vaddq_u8(mag, vminq_u8(n4, v3));
+            uint8x16_t ctx = vminq_u8(vrshrq_n_u8(mag, 1), v4);
+            // + 5 from diagonal 6, + 10 from diagonal 8
+            ctx = vaddq_u8(ctx, vandq_u8(vcgeq_u8(diag, vdupq_n_u8(6)), v5));
+            ctx = vaddq_u8(ctx, vandq_u8(vcgeq_u8(diag, vdupq_n_u8(8)), v5));
+
+            if (r + c < 4) {
+                uint8x16_t mag_lf = vaddq_u8(vminq_u8(n0, v5), vminq_u8(n1, v5));
+                mag_lf            = vaddq_u8(mag_lf, vaddq_u8(vminq_u8(n2, v5), vminq_u8(n3, v5)));
+                mag_lf            = vaddq_u8(mag_lf, vminq_u8(n4, v5));
+                uint8x16_t ctx_lf = vminq_u8(vrshrq_n_u8(mag_lf, 1), vqtbl1q_u8(v_lf_max, diag));
+                ctx_lf            = vaddq_u8(ctx_lf, vqtbl1q_u8(v_lf_off, diag));
+                ctx               = vbslq_u8(vcltq_u8(diag, v4), ctx_lf, ctx);
+            }
+            if (width == 4) {
+                vst1q_lane_u32((uint32_t*)(out + c), vreinterpretq_u32_u8(ctx), 0);
+            } else if (width == 8) {
+                vst1_u8((uint8_t*)(out + c), vget_low_u8(ctx));
+            } else {
+                vst1q_u8((uint8_t*)(out + c), ctx);
+            }
+        }
+    }
+
+    const int coeffs     = height << bwl;
+    coeff_contexts[last] = eob - 1 <= coeffs / 8 ? 1 : eob - 1 <= coeffs / 4 ? 2 : 3;
+}

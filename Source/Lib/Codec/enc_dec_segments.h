@@ -38,6 +38,9 @@ extern "C" {
 /**************************************
        * Member definitions
        **************************************/
+// Segment rows of a tile group when there are several: the bits of EncDecSegments::ready_rows
+#define TILE_GROUP_MAX_SEGMENT_ROWS 64
+
 typedef struct EncDecSegDependencyMap {
     uint8_t* dependency_map;
     Handle   update_mutex;
@@ -71,6 +74,16 @@ typedef struct EncDecSegments {
     uint32_t segment_max_band_count;
     uint32_t segment_max_row_count;
     uint32_t segment_max_total_count;
+
+    // Scheduling across tile groups (PictureControlSet::enc_dec_sched_mutex): rows whose next segment can start and is
+    // not taken yet, and superblocks of the tile group that are not coded yet
+    uint64_t ready_rows; // one bit per segment row: at most TILE_GROUP_MAX_SEGMENT_ROWS
+    uint32_t remaining_sbs;
+
+    // Longest chain first (see assign_tile_group_segments), in microseconds, for each segment: the time it took in the
+    // last picture that used this structure, and the time of the longest chain of segments that starts with it
+    uint32_t* segment_time;
+    uint32_t* chain_time;
 } EncDecSegments;
 
 /**************************************

@@ -359,11 +359,7 @@ static SvtErrorType preserve_picture_manager_input_on_backpressure(PictureManage
   return NULL if not found.
 */
 void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
-    SequenceControlSet* scs                  = ppcs->scs;
-    const BLOCK_SIZE    frame_sb_bsize       = svt_aom_get_frame_sb_bsize(scs, ppcs->slice_type);
-    const uint16_t      frame_sb_size        = block_size_wide[frame_sb_bsize];
-    uint8_t             pic_width_in_sb      = (uint8_t)((ppcs->aligned_width + frame_sb_size - 1) / frame_sb_size);
-    uint8_t             picture_height_in_sb = (uint8_t)((ppcs->aligned_height + frame_sb_size - 1) / frame_sb_size);
+    SequenceControlSet* scs = ppcs->scs;
     svt_aom_set_tile_info(ppcs);
     int              sb_size_log2        = ppcs->av2_cm->mib_size_log2;
     uint32_t         enc_dec_seg_col_cnt = scs->enc_dec_segment_col_count_array;
@@ -374,12 +370,12 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
     uint8_t          tile_group_cols     = MIN(tile_cols, scs->tile_group_col_count_array);
     uint8_t          tile_group_rows     = MIN(tile_rows, scs->tile_group_row_count_array);
 
-    if (tile_group_cols * tile_group_rows > 1) {
-        enc_dec_seg_col_cnt = MIN(enc_dec_seg_col_cnt, (uint8_t)(pic_width_in_sb / tile_group_cols));
-        enc_dec_seg_row_cnt = MIN(enc_dec_seg_row_cnt, (uint8_t)(picture_height_in_sb / tile_group_rows));
-    }
     ppcs->tile_group_cols = tile_group_cols;
     ppcs->tile_group_rows = tile_group_rows;
+
+    ppcs->child_pcs->dlf_rows_done  = 0;
+    ppcs->child_pcs->dlf_early_busy = false;
+    memset(ppcs->child_pcs->dlf_sbs_coded, 0, sizeof(ppcs->child_pcs->dlf_sbs_coded));
 
     uint8_t tile_group_col_start_tile_idx[1024];
     uint8_t tile_group_row_start_tile_idx[1024];
@@ -423,12 +419,17 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
                 tg_info_ptr->tile_group_sb_start_y;
             tg_info_ptr->tile_group_width_in_sb = tg_info_ptr->tile_group_sb_end_x - tg_info_ptr->tile_group_sb_start_x;
 
-            // Init segments within the tile group
-            svt_aom_enc_dec_segments_init(ppcs->child_pcs->enc_dec_segment_ctrl[tile_group_idx],
-                                          enc_dec_seg_col_cnt,
-                                          enc_dec_seg_row_cnt,
-                                          tg_info_ptr->tile_group_width_in_sb,
-                                          tg_info_ptr->tile_group_height_in_sb);
+            // Init segments within the tile group. The segment dependencies assume 2 SB columns and rows or more
+            const bool one_group = tile_group_cols * tile_group_rows == 1;
+            svt_aom_enc_dec_segments_init(
+                ppcs->child_pcs->enc_dec_segment_ctrl[tile_group_idx],
+                !one_group && tg_info_ptr->tile_group_height_in_sb == 1 ? 1 : enc_dec_seg_col_cnt,
+                one_group ? enc_dec_seg_row_cnt
+                    : tg_info_ptr->tile_group_width_in_sb == 1
+                    ? 1
+                    : AOMMIN(enc_dec_seg_row_cnt, TILE_GROUP_MAX_SEGMENT_ROWS),
+                tg_info_ptr->tile_group_width_in_sb,
+                tg_info_ptr->tile_group_height_in_sb);
             // Enable tile parallelism in Entropy Coding stage
             for (uint16_t s = top_left_tile_row_idx; s < bottom_right_tile_row_idx; s++) {
                 for (uint16_t d = top_left_tile_col_idx; d < bottom_right_tile_col_idx; d++) {
@@ -916,13 +917,14 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
             // pointers which point to the actually allocated locations, so av2_cm doesn't
             // need to reallocate all the grids.
             memcpy(&av2_cm->mi_params, child_pcs->mi_params, sizeof(av2_cm->mi_params));
-            av2_get_tile_limits(
-                &av2_cm->tiles, av2_cm->mi_params.mi_rows, av2_cm->mi_params.mi_cols, av2_cm->mib_size_log2);
-            av2_cm->tiles.uniform_spacing = 1;
-            av2_cm->tiles.log2_cols       = 0;
-            av2_cm->tiles.log2_rows       = 0;
-            av2_calculate_tile_cols(&av2_cm->tiles);
-            av2_calculate_tile_rows(&av2_cm->tiles);
+            // The layout of the sequence header, in units of the SB size of the frame
+            svt_av2_set_uniform_tiles(&av2_cm->tiles,
+                                      av2_cm->mi_params.mi_rows,
+                                      av2_cm->mi_params.mi_cols,
+                                      av2_cm->mib_size_log2,
+                                      av2_cm->seq_params.mib_size_log2,
+                                      av2_cm->seq_params.tile_params.tile_info.log2_cols,
+                                      av2_cm->seq_params.tile_params.tile_info.log2_rows);
             if (av2_cm->cur_frame == NULL) {
                 av2_cm->cur_frame      = &child_pcs->avm_ref_buf;
                 av2_cm->cur_frame->mvs = NULL;
@@ -1119,6 +1121,14 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
                     cur_ref->width       = ref_obj->mi_cols << MI_SIZE_LOG2;
                     // The embedded layer of a reference is its view, as the decoder's init_ref_map_pair() sets it
                     cur_ref->mlayer_id = ref_obj->view_id;
+                    // Only the first slot of a repeated frame is used for inference, as in init_ref_map_pair()
+                    cur_ref->ref_frame_for_inference = 1;
+                    for (int slot = 0; slot < get_ref_frame_map_idx(av2_cm, ref); slot++) {
+                        if (entry_ppcs->dpb_ref_valid[slot] && entry_ppcs->dpb_picture_number[slot] == ref_poc &&
+                            entry_ppcs->dpb_view[slot] == ref_view) {
+                            cur_ref->ref_frame_for_inference = -1;
+                        }
+                    }
 
 #if DEBUG_SFRAME
                     if (scs->static_config.pass != ENC_FIRST_PASS) {
@@ -1158,8 +1168,6 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
             rc_tasks->pcs_wrapper      = child_pcs->c_pcs_wrapper_ptr;
             rc_tasks->task_type        = RC_INPUT;
 
-            // Post the Full Results Object
-            svt_post_full_object(out_results_wrapper);
             // Remove the Input Entry from the Input Queue
             input_entry->input_object_ptr = NULL;
             // The dependent views of a started view-0 picture may start from now on: rescan the input list for them
@@ -1185,6 +1193,9 @@ SvtErrorType svt_aom_picture_manager_kernel_iter(void* context) {
                 }
             }
             svt_release_mutex(enc_ctx->ref_pic_list_mutex);
+
+            // Post the picture last: once posted, it can be coded and its parent PCS reused for the next input
+            svt_post_full_object(out_results_wrapper);
         }
 
         svt_block_on_mutex(enc_ctx->ref_pic_list_mutex);

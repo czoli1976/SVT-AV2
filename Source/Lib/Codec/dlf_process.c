@@ -22,12 +22,49 @@
 #include "pcs.h"
 #include "aom_dsp_rtcd.h"
 #include "pic_operators.h"
+#include "svt_threads.h"
 
 static void dlf_context_dctor(Ptr p) {
     ThreadContext* thread_ctx = (ThreadContext*)p;
     DlfContext*    obj        = (DlfContext*)thread_ctx->priv;
     svt_aom_dlf_xd_free(obj->dlf_xd);
+    SVT_DESTROY_SEMAPHORE(obj->task_done);
     SVT_FREE_ARRAY(obj);
+}
+
+// Filter one pass of the picture together with the CDEF threads, that have nothing to do for it before
+static SvtErrorType run_dlf_pass(PictureControlSet* pcs, void* run_ctx) {
+    DlfContext*               ctx      = (DlfContext*)run_ctx;
+    const SequenceControlSet* scs      = pcs->scs;
+    const uint32_t            segments = scs->cdef_segment_column_count * scs->cdef_segment_row_count;
+    const uint32_t            threads  = MIN(MIN((uint32_t)svt_av2_dlf_sb_units(pcs), svt_av2_dlf_max_threads(pcs)),
+                                 MIN(scs->cdef_process_init_count, segments));
+    SvtErrorType   err     = SVT_ErrorNone;
+    uint32_t       posted  = 0;
+    pcs->dlf_task_done     = ctx->task_done;
+    while (posted + 1 < threads) {
+        ObjectWrapper* wrapper = NULL;
+        err                    = svt_get_empty_object(ctx->dlf_output_fifo_ptr, &wrapper);
+        if (err != SVT_ErrorNone) {
+            break;
+        }
+        DlfResults* task    = (DlfResults*)wrapper->object_ptr;
+        task->pcs_wrapper   = ctx->pcs_wrapper;
+        task->segment_index = DLF_FILTER_TASK;
+        err                 = svt_post_full_object(wrapper);
+        if (err != SVT_ErrorNone) {
+            svt_release_object(wrapper);
+            break;
+        }
+        posted++;
+    }
+    if (err == SVT_ErrorNone) {
+        svt_av2_dlf_units(pcs, ctx->dlf_xd);
+    }
+    for (uint32_t i = 0; i < posted; i++) {
+        svt_block_on_semaphore(ctx->task_done);
+    }
+    return err;
 }
 
 /******************************************************
@@ -47,6 +84,7 @@ SvtErrorType svt_aom_dlf_context_ctor(ThreadContext* thread_ctx, const EncHandle
 
     // Per-thread DLF block context, allocated once at init.
     context_ptr->dlf_xd = svt_aom_dlf_xd_alloc();
+    SVT_CREATE_SEMAPHORE(context_ptr->task_done, 0, INT32_MAX);
     return SVT_ErrorNone;
 }
 
@@ -102,14 +140,29 @@ SvtErrorType svt_aom_dlf_kernel_iter(void* context) {
     bool is_16bit        = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
     bool dlf_enable_flag = (bool)pcs->ppcs->dlf_ctrls.enabled;
 
+    // Build the per-picture 16-bit DLF shadows once here (single-threaded), used by the
+    // search + apply below, then released.
+    if (dlf_enable_flag && svt_aom_dlf_build_shadows(scs, pcs) != SVT_ErrorNone) {
+        // An error here would leave the picture in this stage, and the application would wait for it forever. No row was
+        // filtered early, as that needs the same buffers.
+        SVT_WARN("No memory to deblock picture %llu: it is coded without deblocking\n",
+                 (unsigned long long)ppcs->picture_number);
+        dlf_enable_flag = false;
+    }
+
     // AV2 deblocking: RD-search the frame params into cm->lf, then apply (DLF -> CDEF).
     if (dlf_enable_flag) {
-        // Build the per-picture 16-bit DLF shadows once here (single-threaded), used by the
-        // search + apply below, then released.
-        svt_aom_dlf_build_shadows(scs, pcs);
         svt_av2_dlf_search(pcs, context_ptr->dlf_xd);
-        svt_av2_dlf_frame(scs, pcs, context_ptr->dlf_xd);
+        context_ptr->pcs_wrapper = enc_dec_results->pcs_wrapper;
+        const bool threaded      = scs->static_config.rtc && pcs->enc_mode >= ENC_M13 && scs->lp > 1 &&
+            scs->cdef_process_init_count > 1 && svt_av2_dlf_max_threads(pcs) > 1;
+        const SvtErrorType filter_error = svt_av2_dlf_frame(
+            scs, pcs, context_ptr->dlf_xd, threaded ? run_dlf_pass : NULL, context_ptr);
         svt_aom_dlf_free_shadows(pcs);
+        if (filter_error != SVT_ErrorNone) {
+            svt_release_object(enc_dec_results_wrapper);
+            return filter_error;
+        }
     } else {
         // The frame header still serializes cm->lf, so discard state from a recycled PCS.
         svt_memset(&ppcs->av2_cm->lf, 0, sizeof(ppcs->av2_cm->lf));

@@ -135,7 +135,7 @@ static void copy_recon_rows(uint8_t* dst, int dst_stride, const uint8_t* src, in
 static void copy_blk_recon_to_recon_pic(PictureControlSet* pcs, ModeDecisionContext* ctx, int org_x, int org_y,
                                         int bwidth, int bheight, int org_x_uv, int org_y_uv, int bwidth_uv,
                                         int bheight_uv, bool has_luma, bool has_chroma) {
-    if (ctx->fixed_partition || !ctx->blk_ptr->recon_tmp) {
+    if (ctx->fixed_partition || !ctx->blk_ptr->recon_tmp || !svt_av2_md_keeps_blk_recon(ctx)) {
         return;
     }
     if (!(pcs->ppcs->av2_cm->seq_params.enable_cfl_intra || pcs->ppcs->av2_cm->seq_params.enable_mhccp ||
@@ -597,6 +597,40 @@ static uint64_t mds0_luma_dist(ModeDecisionContext* ctx, ModeDecisionCandidateBu
 // Returns true when the candidate is pruned by the MDS0 distortion check. A pruned candidate gets no rate (its
 // fast_luma_rate/fast_chroma_rate are left as the previous candidate of the buffer set them), so it must not be
 // processed by the subsequent MD stages.
+// The MDS0 distortion of a prediction that PD_PASS_0 and PD_PASS_1 may share, NULL if they cannot. match tells whether
+// the entry holds it
+static Mds0DistCacheEntry* get_mds0_dist_entry(ModeDecisionContext* ctx, const MB_MODE_INFO* mbmi, bool* match) {
+    if (!is_inter_mode(mbmi->mode)) {
+        return NULL;
+    }
+    const bool average = has_second_ref(mbmi);
+    if (!(average ? is_plain_average_pred(ctx->pcs->ppcs->av2_cm, &ctx->av2x->e_mbd, mbmi)
+                  : is_plain_single_pred(&ctx->av2x->e_mbd, mbmi))) {
+        return NULL;
+    }
+    const Mds0DistCacheEntry key = {.mv        = (uint64_t)mbmi->mv[0].as_int,
+                                    .mv1       = average ? (uint64_t)mbmi->mv[1].as_int : 0,
+                                    .sb_id     = ctx->mds0_dist_cache_sb_id,
+                                    .blk_org_x = (uint16_t)ctx->blk_org_x,
+                                    .blk_org_y = (uint16_t)ctx->blk_org_y,
+                                    .bsize     = ctx->blk_geom->bsize,
+                                    .ref       = mbmi->ref_frame[0] + (average ? 8 * (mbmi->ref_frame[1] + 1) : 0),
+                                    .filter    = mbmi->interp_fltr,
+                                    .hbd       = ctx->hbd_md};
+    // one entry per position, size and hashed references and MVs
+    const uint64_t           mvs = key.mv * 0x9E3779B97F4A7C15ull + (key.mv1 + (uint64_t)key.ref) * 0xC2B2AE3D27D4EB4Full;
+    const uint64_t           pos = ((uint64_t)key.blk_org_x << 24) + ((uint64_t)key.blk_org_y << 8) + key.bsize;
+    Mds0DistCacheEntry*      entry =
+        &ctx->mds0_dist_cache[((mvs ^ (mvs >> 32)) + pos) * 0x9E3779B97F4A7C15ull >> (64 - MDS0_DIST_CACHE_LOG2)];
+    *match = entry->mv == key.mv && entry->mv1 == key.mv1 && entry->sb_id == key.sb_id && entry->blk_org_x == key.blk_org_x &&
+        entry->blk_org_y == key.blk_org_y && entry->bsize == key.bsize && entry->ref == key.ref &&
+        entry->filter == key.filter && entry->hbd == key.hbd;
+    if (ctx->pd_pass == PD_PASS_0) {
+        *entry = key;
+    }
+    return entry;
+}
+
 static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlSet* pcs, ModeDecisionContext* ctx,
                            PictureBufferDesc* input_pic, BlockLocation* loc) {
     uint64_t luma_fast_dist;
@@ -606,9 +640,20 @@ static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlS
     // Prediction
     ctx->uv_intra_comp_only = false;
     cand_bf->refinemv_bias  = 0;
-    product_prediction_fun_table[is_inter_mode(cand->mbmi.mode) ||
-                                 is_intrabc_block(&cand->mbmi, ctx->av2x->e_mbd.tree_type)](
-        ctx->hbd_md, ctx, pcs, cand_bf);
+    // The bias of the refinement cost and the filter search of MDS0 come with the prediction
+    bool                dist_match = false;
+    Mds0DistCacheEntry* dist_entry = pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON && !ctx->mds_do_ifs
+        ? get_mds0_dist_entry(ctx, &cand->mbmi, &dist_match)
+        : NULL;
+    const bool          reuse_dist = ctx->pd_pass == PD_PASS_1 && dist_entry && dist_match;
+    if (reuse_dist) {
+        copy_cand_to_xd(cand_bf, &ctx->av2x->e_mbd);
+        cand_bf->luma_pred_skipped = true;
+    } else if (!dist_entry || ctx->hbd_md || ctx->mds_do_chroma || !svt_av2_plain_luma_pred(pcs, ctx, cand_bf)) {
+        product_prediction_fun_table[is_inter_mode(cand->mbmi.mode) ||
+                                     is_intrabc_block(&cand->mbmi, ctx->av2x->e_mbd.tree_type)](
+            ctx->hbd_md, ctx, pcs, cand_bf);
+    }
 
     //if (ctx->mds0_use_hadamard_blk) {
     //    uint32_t satd           = hadamard_path(cand_bf, ctx, input_pic, loc);
@@ -618,7 +663,10 @@ static bool fast_loop_core(ModeDecisionCandidateBuffer* cand_bf, PictureControlS
     //} else
     {
         // Distortion
-        cand_bf->luma_fast_dist = mds0_luma_dist(ctx, cand_bf, input_pic, loc);
+        cand_bf->luma_fast_dist = reuse_dist ? dist_entry->dist : mds0_luma_dist(ctx, cand_bf, input_pic, loc);
+        if (dist_entry && ctx->pd_pass == PD_PASS_0) {
+            dist_entry->dist = (uint32_t)cand_bf->luma_fast_dist;
+        }
         // Shift variance by 4 because we use full lambda in the cost (since variance is proportional to sse)
         // and full lambda is set with the expectation the variance is a squared metric shifted by 4 (the same
         // shift is applied to sse in the full loop)
@@ -727,13 +775,29 @@ void set_md_stage_counts(PictureControlSet* pcs, ModeDecisionContext* ctx) {
     // no NIC setting should be done beyond this point
     // Set md_stage count
     uint8_t pic_type = pcs->slice_type == I_SLICE ? 0 : !pcs->ppcs->is_highest_layer ? 1 : 2;
-    svt_aom_set_nics(pcs->scs,
-                     &ctx->nic_ctrls.scaling_ctrls,
-                     ctx->md_stage_1_count,
-                     ctx->md_stage_2_count,
-                     ctx->md_stage_3_count,
-                     pic_type,
-                     pcs->ppcs->scs->static_config.qp);
+    // The counts only depend on the inputs below: keep the last ones, most blocks ask for the same
+    const NicScalingCtrls* const scaling = &ctx->nic_ctrls.scaling_ctrls;
+    const uint32_t               key[7]  = {(uint32_t)pic_type + 1,
+                                            pcs->ppcs->scs->static_config.qp,
+                                            pcs->scs->static_config.min_qp_allowed,
+                                            pcs->scs->static_config.max_qp_allowed,
+                                            scaling->stage1_scaling_num,
+                                            scaling->stage2_scaling_num,
+                                            scaling->stage3_scaling_num};
+    NicCountCache* const         cache   = &ctx->nic_count_cache[ctx->pd_pass == PD_PASS_1];
+    if (memcmp(cache->key, key, sizeof(key))) {
+        svt_aom_set_nics(pcs->scs,
+                         &ctx->nic_ctrls.scaling_ctrls,
+                         cache->mds1_count,
+                         cache->mds2_count,
+                         cache->mds3_count,
+                         pic_type,
+                         pcs->ppcs->scs->static_config.qp);
+        memcpy(cache->key, key, sizeof(key));
+    }
+    memcpy(ctx->md_stage_1_count, cache->mds1_count, sizeof(cache->mds1_count));
+    memcpy(ctx->md_stage_2_count, cache->mds2_count, sizeof(cache->mds2_count));
+    memcpy(ctx->md_stage_3_count, cache->mds3_count, sizeof(cache->mds3_count));
 
     // Step 2: derive bypass_stage1 flags
     ctx->bypass_md_stage_1 = (ctx->nic_ctrls.md_staging_mode == MD_STAGING_MODE_1 ||
@@ -811,35 +875,32 @@ static bool cost_dev_exceeds_th(uint64_t cost, uint64_t best_cost, int16_t th) {
     return ((cost - best_cost) * 100) > ((uint64_t)th * best_cost);
 }
 
-// returns true if the candidate should be processed during the current MDS0 iteration, false otherwise.
-// Function will only be applicate to classes which use multiple iterations.
-// Iteration layout (see md_stage_0): regular (itr 0) then angular (itr 1).
-static bool process_cand_itr(ModeDecisionContext* ctx, const ModeDecisionCandidate* cand, uint8_t itr) {
-    const PREDICTION_MODE mode        = cand->mbmi.mode;
-    const int             angle_delta = cand->mbmi.angle_delta[PLANE_TYPE_Y];
+// returns true if the regular mode did well enough at MDS0 to evaluate the mode with this angle delta too
+static bool angular_cand_allowed(const ModeDecisionContext* ctx, PREDICTION_MODE mode, int angle_delta) {
     assert(mode < INTRA_MODES);
     assert(abs(angle_delta) <= MAX_ANGLE_DELTA);
+    const int8_t th = abs(angle_delta) == 1 ? ctx->intra_ctrls.skip_angular_delta1_th
+        : abs(angle_delta) == 2             ? ctx->intra_ctrls.skip_angular_delta2_th
+                                            : ctx->intra_ctrls.skip_angular_delta3_th;
+    return th == -1 ||
+        !cost_dev_exceeds_th(ctx->mds0_reg_intra_cost[mode][0 + MAX_ANGLE_DELTA], ctx->mds0_best_reg_intra_cost, th);
+}
 
-    // Check whether the candidate belongs to the group evaluated by the current iteration.
-    if ((itr == 0) != (angle_delta == 0)) {
-        return false;
-    }
-
-    // Angular iteration: use the regular info to reduce the angular processing.
-    // Eval the child-angular if the parent-angular is the best out of the regular modes (i.e. the
-    // regular iteration eval)
-    if (itr == 1) {
-        const int8_t th = abs(angle_delta) == 1 ? ctx->intra_ctrls.skip_angular_delta1_th
-            : abs(angle_delta) == 2             ? ctx->intra_ctrls.skip_angular_delta2_th
-                                                : ctx->intra_ctrls.skip_angular_delta3_th;
-        if (th != -1 &&
-            cost_dev_exceeds_th(
-                ctx->mds0_reg_intra_cost[mode][0 + MAX_ANGLE_DELTA], ctx->mds0_best_reg_intra_cost, th)) {
-            return false;
+// Joint modes (mode and angle delta) of the deferred angular candidates that angular_cand_allowed() accepts
+static uint64_t allowed_angular_modes(const ModeDecisionContext* ctx) {
+    uint64_t joint_modes = 0;
+    for (int i = NON_DIRECTIONAL_MODES_COUNT; i < INTRA_MODES; i++) {
+        const PREDICTION_MODE mode   = reordered_y_mode[i];
+        const uint8_t         deltas = svt_av2_injected_angle_deltas(ctx, mode);
+        const int regular = NON_DIRECTIONAL_MODES_COUNT + (i - NON_DIRECTIONAL_MODES_COUNT) * TOTAL_ANGLE_DELTA_COUNT +
+            MAX_ANGLE_DELTA;
+        for (int delta = 1; delta <= MAX_ANGLE_DELTA; delta++) {
+            if ((deltas >> (delta - 1) & 1) && angular_cand_allowed(ctx, mode, delta)) {
+                joint_modes |= 1ull << (regular - delta) | 1ull << (regular + delta);
+            }
         }
     }
-
-    return true;
+    return joint_modes;
 }
 
 // returns true if the MRLS (CLASS_5) candidate should be processed at MDS0 (see the MrlCtrls fields used)
@@ -875,6 +936,7 @@ static void inject_pruned_mrl_candidates(PictureControlSet* pcs, ModeDecisionCon
         svt_av2_inject_mrl_candidates(pcs, ctx, cand_idx, cand_total_cnt);
         for (uint32_t i = start; i < *cand_total_cnt; i++) {
             ctx->fast_cand_array[i].cand_class = CAND_CLASS_5;
+            ctx->fast_cand_class[i]            = CAND_CLASS_5;
             memset(ctx->fast_cand_array[i].cctx_type, CCTX_NONE, sizeof(ctx->fast_cand_array[i].cctx_type));
             ctx->md_stage_0_count[CAND_CLASS_5]++;
         }
@@ -912,37 +974,70 @@ static void md_stage_0(PictureControlSet* pcs, ModeDecisionContext* ctx,
     const bool track_intra_costs = ctx->target_class == CAND_CLASS_0 && (use_angular_itr || ctx->mrls_ctrls.enabled);
     if (track_intra_costs) {
         ctx->mds0_best_reg_intra_cost = MAX_CU_COST;
-        for (unsigned i = 0; i < INTRA_MODES; i++) {
-            for (unsigned j = 0; j < 2 * MAX_ANGLE_DELTA + 1; j++) {
-                ctx->mds0_reg_intra_cost[i][j] = MAX_CU_COST;
-            }
+        // One fill of the whole table: the compiler makes a library call per row out of two nested loops
+        uint64_t* const costs = &ctx->mds0_reg_intra_cost[0][0];
+        for (unsigned i = 0; i < sizeof(ctx->mds0_reg_intra_cost) / sizeof(*costs); i++) {
+            costs[i] = MAX_CU_COST;
         }
     }
 
     uint32_t tot_processed_cand = 0;
 
+    // The merged iteration takes the candidates with and without an angle delta
+    const uint8_t class_mask = tot_itr > 1 ? 0xff : (uint8_t)~FAST_CAND_ANGULAR;
+
     for (uint8_t itr = 0; itr < tot_itr; itr++) {
-        for (uint32_t cand_idx = 0; cand_idx < fast_cand_count; cand_idx++) {
-            if (fast_candidate_array[cand_idx].cand_class != ctx->target_class) {
+        const uint8_t itr_class = ctx->target_class | (itr == 1 ? FAST_CAND_ANGULAR : 0);
+        // The deferred candidates go through the mode list of the block, and are made behind the injected ones
+        const bool             deferred      = itr == 1 && ctx->defer_angular_cands;
+        uint64_t               positions     = deferred ? svt_av2_y_mode_positions(ctx, allowed_angular_modes(ctx)) : 0;
+        ModeDecisionCandidate* deferred_cand = &fast_candidate_array[fast_cand_count];
+        for (uint32_t cand_idx = 0; deferred ? positions != 0 : cand_idx < fast_cand_count; cand_idx++) {
+            if (deferred) {
+                fill_angular_cand(ctx, deferred_cand, svt_ctzll(positions));
+                positions &= positions - 1;
+                // The best cost can be lower by now
+                if (!angular_cand_allowed(
+                        ctx, deferred_cand->mbmi.mode, deferred_cand->mbmi.angle_delta[PLANE_TYPE_Y])) {
+                    continue;
+                }
+            }
+            // Pass over 8 candidates without one of this iteration at once
+            if (!deferred && cand_idx % 8 == 0 && cand_idx + 8 <= fast_cand_count) {
+                const uint64_t ones = 0x0101010101010101ull;
+                uint64_t       cls;
+                memcpy(&cls, &ctx->fast_cand_class[cand_idx], sizeof(cls));
+                cls = (cls & class_mask * ones) ^ itr_class * ones;
+                if (!((cls - ones) & ~cls & (ones << 7))) {
+                    cand_idx += 7;
+                    continue;
+                }
+            }
+            if (!deferred && (ctx->fast_cand_class[cand_idx] & class_mask) != itr_class) {
                 continue;
             }
 
-            ModeDecisionCandidateBuffer* cand_bf = cand_bf_ptr_array_base[highest_cost_index];
-            ModeDecisionCandidate*       cand = cand_bf->cand = &fast_candidate_array[cand_idx];
-            // The buffer now holds a different candidate, so it carries no searched TX partition
-            cand_bf->valid_tx_part      = false;
-            cand_bf->prev_luma_no_coeff = false;
-            cand_bf->pred_without_opfl  = false;
-            // Note the cand->mbmi hasn't been copied to ctx->av2x->e_mbd yet
-            set_default_interp_filters(
-                &cand->mbmi, pcs->ppcs->av2_cm, &ctx->av2x->e_mbd, pcs->ppcs->av2_cm->features.interp_filter);
+            ModeDecisionCandidate* cand = deferred ? deferred_cand++ : &fast_candidate_array[cand_idx];
             // Check whether a candidate should be considered in the current iteration
-            if (tot_itr > 1 && !process_cand_itr(ctx, cand, itr)) {
+            if (itr == 1 && !deferred &&
+                !angular_cand_allowed(ctx, cand->mbmi.mode, cand->mbmi.angle_delta[PLANE_TYPE_Y])) {
                 continue;
             }
             if (ctx->target_class == CAND_CLASS_5 && !mrl_cand_allowed(ctx, cand)) {
                 continue;
             }
+
+            ModeDecisionCandidateBuffer* cand_bf = cand_bf_ptr_array_base[highest_cost_index];
+            cand_bf->cand                        = cand;
+            // The buffer now holds a different candidate, so it carries no searched TX partition
+            cand_bf->valid_tx_part      = false;
+            cand_bf->prev_luma_no_coeff = false;
+            cand_bf->pred_without_opfl  = false;
+            cand_bf->luma_pred_skipped  = false;
+            cand_bf->luma_pred_valid    = false;
+            // Note the cand->mbmi hasn't been copied to ctx->av2x->e_mbd yet
+            set_default_interp_filters(
+                &cand->mbmi, pcs->ppcs->av2_cm, &ctx->av2x->e_mbd, pcs->ppcs->av2_cm->features.interp_filter);
 
             // Perform prediction and calculate cost. A pruned candidate is not counted, so it is not processed by
             // the subsequent MD stages, and its buffer is reused by the next candidate.
@@ -1372,6 +1467,38 @@ static int md_subpel_search(SUBPEL_STAGE       search_stage, //ME or PME
         subpel_start_mv.row += sub_mv_offset.row;
     }
 
+    // svt_aom_sig_deriv_enc_dec_rtc() gives both passes the same sub-pel level only for
+    // RTC M0-M1 (level 3) and RTC M10 and above (level 6). Any other preset, including
+    // random access at M5, runs the search itself.
+    const bool subpel_cache_on = pcs->scs->static_config.rtc &&
+        (pcs->enc_mode <= ENC_M1 || pcs->enc_mode >= ENC_M10) &&
+        pcs->ppcs->multi_pass_pd_level == MULTI_PASS_PD_ON;
+    SubpelCacheEntry* cached = NULL;
+    SubpelSearchKey   key;
+    if (subpel_cache_on) {
+        key                = (SubpelSearchKey){.sb_id          = ctx->subpel_cache_sb_id,
+                                               .blk_org_x      = (uint16_t)ctx->blk_org_x,
+                                               .blk_org_y      = (uint16_t)ctx->blk_org_y,
+                                               .start_mv       = {.x = subpel_start_mv.col, .y = subpel_start_mv.row},
+                                               .ref_mv         = ctx->ref_mv,
+                                               .error_per_bit  = x->mv_costs->errorperbit,
+                                               .bsize          = bsize,
+                                               .ref            = ref,
+                                               .stage          = search_stage,
+                                               .forced_stop    = ms_params.forced_stop,
+                                               .iters_per_step = (uint16_t)ms_params.iters_per_step,
+                                               .search_type    = ms_params.var_params.subpel_search_type};
+        const uint32_t pos = ((ctx->blk_org_x >> 2) & 15) | (((ctx->blk_org_y >> 2) & 15) << 4);
+        cached             = &ctx->subpel_cache[(pos + bsize * 67 + ref * 131) & (SUBPEL_CACHE_SIZE - 1)];
+        if (ctx->pd_pass == PD_PASS_1 && !memcmp(&cached->key, &key, sizeof(key))) {
+            if (search_stage == SPEL_ME) {
+                ctx->fp_me_dist[ref] = cached->center_error;
+            }
+            *me_mv_av1 = cached->best_mv;
+            return cached->best_error;
+        }
+    }
+
     MV           best_mv  = subpel_start_mv;
     int          not_used = 0;
     unsigned int pred_sse = 0; // not used
@@ -1384,6 +1511,13 @@ static int md_subpel_search(SUBPEL_STAGE       search_stage, //ME or PME
 
     me_mv_av1->x = (int16_t)best_mv.col;
     me_mv_av1->y = (int16_t)best_mv.row;
+
+    if (cached && ctx->pd_pass == PD_PASS_0) {
+        cached->key          = key;
+        cached->best_mv      = *me_mv_av1;
+        cached->best_error   = besterr;
+        cached->center_error = search_stage == SPEL_ME ? ctx->fp_me_dist[ref] : 0;
+    }
 
     return besterr;
 }
@@ -2593,6 +2727,11 @@ static uint32_t mrl_rank_prune(ModeDecisionContext* ctx, uint32_t count, uint32_
     return kept;
 }
 
+static bool use_fast_rtc_pd0(const PictureControlSet* pcs, const ModeDecisionContext* ctx) {
+    return pcs->scs->static_config.rtc && pcs->enc_mode >= ENC_M10 && pcs->slice_type != I_SLICE &&
+        ctx->pd_pass == PD_PASS_0;
+}
+
 // Perform the NIC class pruning and candidate pruning after MSD0
 static void post_mds0_nic_pruning(PictureControlSet* pcs, ModeDecisionContext* ctx, uint64_t best_md_stage_cost) {
     const struct NicPruningCtrls pruning_ctrls = ctx->nic_ctrls.pruning_ctrls;
@@ -2657,6 +2796,14 @@ static void post_mds0_nic_pruning(PictureControlSet* pcs, ModeDecisionContext* c
                 ctx, ctx->md_stage_1_count[cidx], ctx->md_stage_1_count[CAND_CLASS_0], false);
         }
         ctx->md_stage_1_total_count += ctx->md_stage_1_count[cidx];
+    }
+
+    // The best MDS0 candidate is enough to compare block sizes
+    if (use_fast_rtc_pd0(pcs, ctx)) {
+        for (CandClass cidx = CAND_CLASS_0; cidx < CAND_CLASS_TOTAL; cidx++) {
+            ctx->md_stage_1_count[cidx] = cidx == ctx->mds0_best_class_it;
+        }
+        ctx->md_stage_1_total_count = 1;
     }
 
     // If enabled, skip MDS1 when we have only one candidate
@@ -2845,7 +2992,11 @@ static void save_recon_to_blk_na(PictureControlSet* pcs, ModeDecisionContext* ct
             uint32_t               chroma_org_y = cri->mi_row_chroma_base << MI_SIZE_LOG2;
             rec_cb_offset = rec_cr_offset = (chroma_org_x >> ss_x) + (chroma_org_y >> ss_y) * recon_ptr->u_stride;
         } else {
-            recon_ptr       = ctx->blk_ptr->recon_tmp;
+            if (svt_av2_md_keeps_blk_recon(ctx)) {
+                recon_ptr = ctx->blk_ptr->recon_tmp;
+            } else if (cand_bf->cand->mbmi.skip_txfm[ctx->av2x->e_mbd.tree_type == CHROMA_PART]) {
+                recon_ptr = cand_bf->pred;
+            }
             rec_luma_offset = rec_cb_offset = rec_cr_offset = 0;
         }
     }
@@ -2926,6 +3077,8 @@ void svt2_generate_mvp_table(ModeDecisionContext* ctx, PictureControlSet* pcs) {
     MACROBLOCK* const       x  = ctx->av2x;
     MACROBLOCKD* const      xd = &x->e_mbd;
 
+    memset(ctx->drl_choice, 0, sizeof(ctx->drl_choice));
+
     //each blk takes a clean snapshot of the ref_mv_bank and warp_param_bank at the start of the block before being updated below
     snapshot_blk_banks(ctx, ctx->blk_ptr);
 
@@ -2976,6 +3129,7 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
 
     ctx->mrl_nbr_staged_hbd = -1;
     ctx->mrl_nbr_staged_lbd = false;
+    ctx->intra_edge_cache.valid = false;
     // Blocks larger than 64 always predict luma per 64x64 TX unit in the window. 8-bit encodes (intra_win_luma8)
     // code the luma of every intra block at 8 bits (av2_full_loop_core()): they only read the 8-bit window.
     if (ctx->txs_ctrls.intra_enabled || coding_block_disallows_tx_partitioning(blk_geom->bsize)) {
@@ -3082,6 +3236,7 @@ static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     for (cand_class_it = CAND_CLASS_0; cand_class_it < CAND_CLASS_TOTAL; cand_class_it++) {
         ctx->mds0_best_cost_per_class[cand_class_it] = (uint64_t)~0;
     }
+    ctx->comp_conv_cache->cnt  = 0;
     ctx->mds0_best_cost        = (uint64_t)~0;
     ctx->mds0_best_intra_dist  = UINT64_MAX;
     ctx->mds0_best_inter_dist  = UINT64_MAX;
@@ -3765,11 +3920,6 @@ void svt_aom_get_av2_partition_subblock_info(int index, BLOCK_SIZE bsize, PARTIT
     }
 }
 
-// Returns the number of sub-blocks in the passed AV2 partition type
-int svt_aom_num_av2_partition_subblocks(PARTITION_TYPE partition) {
-    return partition == PARTITION_NONE ? 1 : partition <= PARTITION_VERT ? 2 : 4;
-}
-
 /*
  * Multi-Pass PD:
  *
@@ -4041,14 +4191,28 @@ static bool get_pd0_block_info(const AV2_COMMON* const cm, const ModeDecisionCon
     const int mi_col_end = MIN(mi_col + mi_size_wide[bsize], cm->mi_params.mi_cols);
 
     // Initialize from the first valid PD0 record, then combine from there.
-    bool found = false;
+    bool    found    = false;
+    Pd0Info last_pd0 = {.bsize = BLOCK_INVALID};
 
-    for (int row = mi_row; row < mi_row_end; row++) {
-        for (int col = mi_col; col < mi_col_end; col++) {
+    // The combination below does not depend on the order of the records or on their number: step over the other 4x4
+    // units of square blocks, that are aligned to their size
+    int row_step;
+    int col_step;
+    for (int row = mi_row; row < mi_row_end; row += row_step) {
+        row_step = mi_row_end - row;
+        for (int col = mi_col; col < mi_col_end; col += col_step) {
             const Pd0Info pd0_info = ctx->pd0_info[pd0_decision_index(ctx, row, col)];
-            if (pd0_info.bsize == BLOCK_INVALID) {
+            const int     pd0_size = pd0_info.bsize == BLOCK_INVALID ? 1 : mi_size_wide[pd0_info.bsize];
+            const bool    square   = pd0_info.bsize != BLOCK_INVALID && pd0_size == mi_size_high[pd0_info.bsize];
+            col_step               = square ? pd0_size - (col & (pd0_size - 1)) : 1;
+            row_step               = MIN(row_step, square ? pd0_size - (row & (pd0_size - 1)) : 1);
+            // The 4x4 units of one block hold the same record: count it once
+            if (pd0_info.bsize == BLOCK_INVALID ||
+                (pd0_info.bsize == last_pd0.bsize && pd0_info.refine_up == last_pd0.refine_up &&
+                 pd0_info.refine_down == last_pd0.refine_down)) {
                 continue;
             }
+            last_pd0 = pd0_info;
 
             const uint16_t pd0_width  = block_size_wide[pd0_info.bsize];
             const uint16_t pd0_height = block_size_high[pd0_info.bsize];
@@ -4474,6 +4638,13 @@ static bool is_valid_av2_split_partition(PictureControlSet* pcs, ModeDecisionCon
         return false;
     }
 
+    if (pc_tree->tested_blk && partition != PARTITION_NONE && use_fast_rtc_pd0(pcs, ctx)) {
+        const uint32_t lambda = ctx->rdmult_sb[ctx->hbd_md ? SVT_10_BIT_MD : SVT_8_BIT_MD];
+        if (pc_tree->blk_data->cost < (uint64_t)RDCOST(lambda, ctx->rtc_pd0_split_min_bits << AV2_PROB_COST_SHIFT, 0)) {
+            return false;
+        }
+    }
+
     if (pc_tree->tested_blk && pc_tree->tree_type != CHROMA_PART) {
         if ((partition != PARTITION_SPLIT || ctx->part_ctrls.skip_breakout_split) &&
             skip_breakout(pcs, ctx, pc_tree, partition_rates[PARTITION_NONE])) {
@@ -4500,6 +4671,11 @@ static bool is_valid_av2_split_partition(PictureControlSet* pcs, ModeDecisionCon
     }
 
     return partition_allowed[partition];
+}
+
+bool svt_av2_md_keeps_blk_recon(const ModeDecisionContext* ctx) {
+    // The IntraBC search of PD_PASS_1 also reads the SB positions that are not coded yet, which hold the PD_PASS_0 recon
+    return ctx->pd_pass != PD_PASS_0 || ctx->fixed_partition || ctx->pcs->ppcs->av2_cm->features.allow_intrabc;
 }
 
 bool svt_av2_md_dlk_rd_recon(const PictureControlSet* pcs, const ModeDecisionContext* ctx) {
@@ -4891,6 +5067,8 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     bool           first_shape_tested = false;
     // snapshot of the banks of the node entry (no copy until they change), released after its last use below
     BankSave*      bank_before_shapes    = svt_aom_bank_snapshot(ctx);
+    // the split shape whose sub-blocks were the last to commit their state, PARTITION_INVALID if it was cut short
+    PARTITION_TYPE committed_partition = PARTITION_INVALID;
     const uint64_t bank_id_before_shapes = ctx->bank_id;
     // Private neighbour-array scratch slot for THIS recursion frame. Must be depth-indexed (not a
     // single shared slot) since children recursed into below (svt_aom_pick_partition) may
@@ -4904,7 +5082,12 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     // subdivides - commits its own children's data into this same live array before returning, so
     // saving any later than this would capture an already-dirtied snapshot instead of the true
     // clean state needed to reset before trying the next shape.
-    svt_aom_copy_neighbour_arrays(pcs, ctx, MD_NEIGHBOR_ARRAY_INDEX, scratch_na_idx, pc_tree);
+    // A node with one possible shape never restores it.
+    const bool single_shape = (allowed_part_count == 1 || (use_pd0_info && pd0_allowed_part_count == 1)) &&
+        !cm->seq_params.enable_extended_sdp;
+    if (!single_shape) {
+        svt_aom_copy_neighbour_arrays(pcs, ctx, MD_NEIGHBOR_ARRAY_INDEX, scratch_na_idx, pc_tree);
+    }
     bool prune_ext_part[ALL_PARTITION_TYPES] = {false};
     bool part_searched[ALL_PARTITION_TYPES]  = {false};
     // cost of each searched shape, and whether its search ran to the end
@@ -4939,18 +5122,24 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             svt_av2_prune_none_after_rect(pc_tree, best_partition)) {
             continue;
         }
-        update_ext_part_prunes(ctx,
-                               cm,
-                               pc_tree,
-                               partition,
-                               mi_row,
-                               mi_col,
-                               partition_allowed,
-                               best_partition,
-                               part_searched,
-                               part_complete,
-                               part_cost,
-                               prune_ext_part);
+        // Square-only searches no extended shape that these prunes apply to
+        if (!ctx->part_ctrls.use_sq_only) {
+            update_ext_part_prunes(ctx,
+                                   cm,
+                                   pc_tree,
+                                   partition,
+                                   mi_row,
+                                   mi_col,
+                                   partition_allowed,
+                                   best_partition,
+                                   part_searched,
+                                   part_complete,
+                                   part_cost,
+                                   prune_ext_part);
+        }
+        if (!partition_allowed[partition] || (use_pd0_info && !pd0_partition_allowed[partition])) {
+            continue;
+        }
         // Check if partition is allowed to be tested. Could be disallowed normatively, by PD_PASS_0's
         // decision, or by speed features
         if (!is_valid_av2_split_partition(pcs,
@@ -5029,6 +5218,7 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             }
             // searched only once a sub-block gets past the split cost checks above
             part_searched[partition] = true;
+            committed_partition      = PARTITION_INVALID;
 
             if (first_shape_tested && i == 0) {
                 //each shape should start with the same ref_mv_bank and warp_param_bank (the same as the square).
@@ -5104,6 +5294,7 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             } else {
                 // Allocate the child pc_tree node on the fly, the first time it's tested.
                 if (!pc_tree->split[partition][i]) {
+                    pc_tree->split_shapes |= 1 << partition;
                     pc_tree->split[partition][i] = svt_aom_alloc_pc_tree_node(ctx,
                                                                               cm,
                                                                               pc_tree,
@@ -5151,6 +5342,9 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
         first_shape_tested       = true;
         part_cost[partition]     = partition_cost;
         part_complete[partition] = valid_partition;
+        if (valid_partition && partition != PARTITION_NONE) {
+            committed_partition = partition;
+        }
 
         const PARTITION_TYPE prev_best_partition = best_partition;
         if (valid_partition) {
@@ -5206,9 +5400,12 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
     // testing later shapes (e.g. VERT, tested after HORZ) recurses into their own subblocks, which
     // commit their own data into the same shared neighbour arrays/mi_grid as soon as they resolve
     // to PARTITION_NONE - potentially overwriting data already committed by an earlier, ultimately
-    // winning shape's subblocks. Only skip this if no partition was found valid at all.
+    // winning shape's subblocks. Skip this if no partition was found valid at all, or if the sub-blocks of the chosen
+    // shape were the last to commit: the state is already theirs.
     if (pc_tree->partition != PARTITION_INVALID) {
-        md_update_all_neighbour_arrays_recursive(pcs, ctx, pc_tree);
+        if (pc_tree->partition != committed_partition || cm->seq_params.enable_extended_sdp) {
+            md_update_all_neighbour_arrays_recursive(pcs, ctx, pc_tree);
+        }
         // remember this block's partition for its next visit in this pass
         if (reuse_prev) {
             uint8_t* const entry = prev_partition_entry(ctx, pc_tree);
@@ -5223,7 +5420,7 @@ bool svt_av2_pick_partition(PictureControlSet* pcs, ModeDecisionContext* ctx, PC
             *entry = (uint8_t)pc_tree->partition;
         }
         // Drop what the chosen shape does not use: untested shapes left from PD_PASS_0, and the NONE data.
-        for (PARTITION_TYPE partition = PARTITION_HORZ; partition < ALL_PARTITION_TYPES; partition++) {
+        for (PARTITION_TYPE partition = PARTITION_HORZ; pc_tree->split_shapes >> partition; partition++) {
             if (partition != pc_tree->partition) {
                 svt_aom_free_pc_tree_shape(pc_tree, partition);
             }

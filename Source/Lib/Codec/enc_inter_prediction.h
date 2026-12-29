@@ -34,6 +34,12 @@ MD_COMP_TYPE svt_aom_determine_best_compound_type(PictureControlSet* pcs, struct
 SvtErrorType svt_aom_inter_pu_prediction_av2(uint8_t hbd_md, struct ModeDecisionContext* ctx, PictureControlSet* pcs,
                                              ModeDecisionCandidateBuffer* cand_bf);
 
+void copy_cand_to_xd(ModeDecisionCandidateBuffer* cand_bf, MACROBLOCKD* xd);
+bool is_plain_single_pred(const MACROBLOCKD* xd, const MB_MODE_INFO* mi);
+bool is_plain_average_pred(const AV2_COMMON* cm, const MACROBLOCKD* xd, const MB_MODE_INFO* mi);
+bool svt_av2_plain_luma_pred(PictureControlSet* pcs, struct ModeDecisionContext* ctx,
+                             struct ModeDecisionCandidateBuffer* cand_bf);
+
 PictureBufferDesc* svt_aom_get_ref_pic_buffer(PictureControlSet* pcs, MV_REFERENCE_FRAME rf);
 // 16-bit (uint16_t per sample) copy of the reference, which the AVM prediction and sub-pel
 // search kernels require regardless of the encoder bit depth.

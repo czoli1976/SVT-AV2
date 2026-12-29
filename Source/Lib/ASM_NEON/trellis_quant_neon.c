@@ -25,6 +25,7 @@
 #include "av2/common/av2_common_int.h"
 #include "av2/common/quant_common.h"
 #include "av2/encoder/trellis_quant.h"
+#include "aom_dsp_rtcd.h"
 #include "av2/encoder/rd.h"
 #include "mem_neon.h"
 
@@ -567,21 +568,14 @@ static AVM_FORCE_INLINE int64x2_t rd_cost(int64x2_t prev_rdcost, int32x2_t rate,
     return vrsraq_n_s64(sum, rd_cost, AV2_PROB_COST_SHIFT);
 }
 
-static AVM_FORCE_INLINE void decide4(const tcq_node_t* prev, const uint32x4_t r[2], uint32x4_t rz, uint32x2_t re,
-                                     int64x2_t d01, int64x2_t d23, const int64x2_t distortion[4], int try_eob,
+// zero_wins: the zero level is known to beat the even one from all four states
+static AVM_FORCE_INLINE void decide4(const tcq_node_t* prev, int32x4_t rate0257, int32x4_t rate3164, uint32x4_t rz,
+                                     uint32x2_t re, int64x2_t d01, int64x2_t d23, const int64x2_t distortion[4],
+                                     int try_eob, const bool zero_wins,
                                      uint32x2_t v_rdm, int32x4_t levelId0415_zero, int32x4_t levelId0415_even,
-                                     int32x4_t levelId0415_odd, int32x4_t levelId04xx_eob, uint8x16_t rate0257_perm_tbl,
-                                     uint8x16_t rate3164_perm_tbl, uint8x16_t extract_rate_tbl,
+                                     int32x4_t levelId0415_odd, int32x4_t levelId04xx_eob, uint8x16_t extract_rate_tbl,
                                      tcq_node_t* decision0_ptr, tcq_node_t* decision4_ptr, uint8x16_t* levelId) {
-    const int32x4_t    rate_zero0123 = vreinterpretq_s32_u32(rz);
-    const uint8x16x2_t rate01234567  = {{vreinterpretq_u8_u32(r[0]), vreinterpretq_u8_u32(r[1])}};
-
-    // Permute rates to align with state transitions.
-    // Destination   0/6                 4/2                 1/7                 5/3
-    // Even          rate[0]/rate[8]     rate[2]/rate[10]    rate[5]/rate[13]    rate[7]/rate[15]
-    // Odd           rate[3]/rate[11]    rate[1]/rate[9]     rate[6]/rate[14]    rate[4]/rate[12]
-    const int32x4_t rate0257 = vreinterpretq_s32_u8(vqtbl2q_u8(rate01234567, rate0257_perm_tbl));
-    const int32x4_t rate3164 = vreinterpretq_s32_u8(vqtbl2q_u8(rate01234567, rate3164_perm_tbl));
+    const int32x4_t rate_zero0123 = vreinterpretq_s32_u32(rz);
 
     const uint64x2_t prev0 = vld1q_u64((const uint64_t*)&prev[0]);
     const uint64x2_t prev1 = vld1q_u64((const uint64_t*)&prev[1]);
@@ -607,21 +601,28 @@ static AVM_FORCE_INLINE void decide4(const tcq_node_t* prev, const uint32x4_t r[
     // Compiler removes add 0 in rd_cost().
     int64x2_t rd_cost_zero01 = rd_cost(prev_rdCost01, vget_low_s32(rate_zero0123), vdupq_n_s64(0), v_rdm);
     int64x2_t rd_cost_zero23 = rd_cost(prev_rdCost23, vget_high_s32(rate_zero0123), vdupq_n_s64(0), v_rdm);
-    int64x2_t rd_cost02      = rd_cost(prev_rdCost01, vget_low_s32(rate0257), distortion[0], v_rdm);
     int64x2_t rd_cost31      = rd_cost(prev_rdCost10, vget_low_s32(rate3164), distortion[2], v_rdm);
-    int64x2_t rd_cost57      = rd_cost(prev_rdCost23, vget_high_s32(rate0257), distortion[3], v_rdm);
     int64x2_t rd_cost64      = rd_cost(prev_rdCost32, vget_high_s32(rate3164), distortion[1], v_rdm);
 
-    // Compare rd costs (Zero vs Even).
-    uint64x2_t mask_use_zero04   = vcltq_s64(rd_cost_zero01, rd_cost02);
-    uint64x2_t mask_use_zero15   = vcltq_s64(rd_cost_zero23, rd_cost57);
-    uint32x4_t mask_use_zero0415 = vuzp1q_u32(vreinterpretq_u32_u64(mask_use_zero04),
-                                              vreinterpretq_u32_u64(mask_use_zero15));
+    int64x2_t decision_cost04      = rd_cost_zero01;
+    int64x2_t decision_cost15      = rd_cost_zero23;
+    int32x4_t decision_levelId0415 = levelId0415_zero;
+    int32x4_t decision_rate0415    = rate_zero0123;
+    if (!zero_wins) {
+        int64x2_t rd_cost02 = rd_cost(prev_rdCost01, vget_low_s32(rate0257), distortion[0], v_rdm);
+        int64x2_t rd_cost57 = rd_cost(prev_rdCost23, vget_high_s32(rate0257), distortion[3], v_rdm);
 
-    int64x2_t decision_cost04      = vbslq_s64(mask_use_zero04, rd_cost_zero01, rd_cost02);
-    int64x2_t decision_cost15      = vbslq_s64(mask_use_zero15, rd_cost_zero23, rd_cost57);
-    int32x4_t decision_levelId0415 = vbslq_s32(mask_use_zero0415, levelId0415_zero, levelId0415_even);
-    int32x4_t decision_rate0415    = vbslq_s32(mask_use_zero0415, rate_zero0123, rate0257);
+        // Compare rd costs (Zero vs Even).
+        uint64x2_t mask_use_zero04   = vcltq_s64(rd_cost_zero01, rd_cost02);
+        uint64x2_t mask_use_zero15   = vcltq_s64(rd_cost_zero23, rd_cost57);
+        uint32x4_t mask_use_zero0415 = vuzp1q_u32(vreinterpretq_u32_u64(mask_use_zero04),
+                                                  vreinterpretq_u32_u64(mask_use_zero15));
+
+        decision_cost04      = vbslq_s64(mask_use_zero04, rd_cost_zero01, rd_cost02);
+        decision_cost15      = vbslq_s64(mask_use_zero15, rd_cost_zero23, rd_cost57);
+        decision_levelId0415 = vbslq_s32(mask_use_zero0415, levelId0415_zero, levelId0415_even);
+        decision_rate0415    = vbslq_s32(mask_use_zero0415, rate_zero0123, rate0257);
+    }
 
     // Compare rd costs (Even/Zero vs Odd).
     uint64x2_t mask_use_odd04   = vcltq_s64(rd_cost31, decision_cost04);
@@ -702,6 +703,22 @@ static AVM_FORCE_INLINE void decide_update(const tcq_node_t* prev, const uint32x
     // Ensure rate lookups generate TBL instructions.
     __asm__("" : "+w"(rate0257_perm_tbl), "+w"(rate3164_perm_tbl));
 
+    // Permute rates to align with state transitions.
+    // Destination   0/6                 4/2                 1/7                 5/3
+    // Even          rate[0]/rate[8]     rate[2]/rate[10]    rate[5]/rate[13]    rate[7]/rate[15]
+    // Odd           rate[3]/rate[11]    rate[1]/rate[9]     rate[6]/rate[14]    rate[4]/rate[12]
+    const uint8x16x2_t rates0  = {{vreinterpretq_u8_u32(r[0]), vreinterpretq_u8_u32(r[1])}};
+    const uint8x16x2_t rates1  = {{vreinterpretq_u8_u32(r[2]), vreinterpretq_u8_u32(r[3])}};
+    const uint32x4_t   r_even0 = vreinterpretq_u32_u8(vqtbl2q_u8(rates0, rate0257_perm_tbl));
+    const uint32x4_t   r_odd0  = vreinterpretq_u32_u8(vqtbl2q_u8(rates0, rate3164_perm_tbl));
+    const uint32x4_t   r_even1 = vreinterpretq_u32_u8(vqtbl2q_u8(rates1, rate0257_perm_tbl));
+    const uint32x4_t   r_odd1  = vreinterpretq_u32_u8(vqtbl2q_u8(rates1, rate3164_perm_tbl));
+
+    // An even level that adds distortion and rate to zero loses to it. That is common for small coefficients
+    const uint32x4_t more_rate = vandq_u32(vcgeq_u32(r_even0, rz0), vcgeq_u32(r_even1, rz1));
+    const uint32x4_t more_dist = vreinterpretq_u32_u64(vcgtzq_s64(vextq_s64(d23, d01, 1)));
+    const bool       zero_wins = vminvq_u32(vandq_u32(more_rate, more_dist)) != 0;
+
     // Pack absLevel and prevId together.
     // | absLevel: 24 | prevId: 8 |
     const int32x4_t previd0415_even  = {0, 1, 2, 3}; // PrevId if even wins.
@@ -713,49 +730,95 @@ static AVM_FORCE_INLINE void decide_update(const tcq_node_t* prev, const uint32x
     const int32x4_t previd_step      = vdupq_n_s32(4 << 24);
     uint8x16x2_t    levelId;
 
-    decide4(prev,
-            r,
-            rz0,
-            re,
-            d01,
-            d23,
-            distortion,
-            try_eob,
-            v_rdm,
-            levelId0415_zero,
-            levelId0415_even,
-            levelId0415_odd,
-            levelId04xx_eob,
-            rate0257_perm_tbl,
-            rate3164_perm_tbl,
-            extract_rate_tbl,
-            decision,
-            decision + 4,
-            &levelId.val[0]);
+    if (zero_wins) {
+        decide4(prev,
+                vreinterpretq_s32_u32(r_even0),
+                vreinterpretq_s32_u32(r_odd0),
+                rz0,
+                re,
+                d01,
+                d23,
+                distortion,
+                try_eob,
+                true,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision,
+                decision + 4,
+                &levelId.val[0]);
 
-    levelId0415_zero = vaddq_s32(levelId0415_zero, previd_step);
-    levelId0415_even = vaddq_s32(levelId0415_even, previd_step);
-    levelId0415_odd  = vaddq_s32(levelId0415_odd, previd_step);
+        levelId0415_zero = vaddq_s32(levelId0415_zero, previd_step);
+        levelId0415_even = vaddq_s32(levelId0415_even, previd_step);
+        levelId0415_odd  = vaddq_s32(levelId0415_odd, previd_step);
 
-    decide4(prev + 4,
-            r + 2,
-            rz1,
-            re,
-            d01,
-            d23,
-            distortion,
-            0,
-            v_rdm,
-            levelId0415_zero,
-            levelId0415_even,
-            levelId0415_odd,
-            levelId04xx_eob,
-            rate0257_perm_tbl,
-            rate3164_perm_tbl,
-            extract_rate_tbl,
-            decision + 6,
-            decision + 2,
-            &levelId.val[1]);
+        decide4(prev + 4,
+                vreinterpretq_s32_u32(r_even1),
+                vreinterpretq_s32_u32(r_odd1),
+                rz1,
+                re,
+                d01,
+                d23,
+                distortion,
+                0,
+                true,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision + 6,
+                decision + 2,
+                &levelId.val[1]);
+    } else {
+        decide4(prev,
+                vreinterpretq_s32_u32(r_even0),
+                vreinterpretq_s32_u32(r_odd0),
+                rz0,
+                re,
+                d01,
+                d23,
+                distortion,
+                try_eob,
+                false,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision,
+                decision + 4,
+                &levelId.val[0]);
+
+        levelId0415_zero = vaddq_s32(levelId0415_zero, previd_step);
+        levelId0415_even = vaddq_s32(levelId0415_even, previd_step);
+        levelId0415_odd  = vaddq_s32(levelId0415_odd, previd_step);
+
+        decide4(prev + 4,
+                vreinterpretq_s32_u32(r_even1),
+                vreinterpretq_s32_u32(r_odd1),
+                rz1,
+                re,
+                d01,
+                d23,
+                distortion,
+                0,
+                false,
+                v_rdm,
+                levelId0415_zero,
+                levelId0415_even,
+                levelId0415_odd,
+                levelId04xx_eob,
+                extract_rate_tbl,
+                decision + 6,
+                decision + 2,
+                &levelId.val[1]);
+    }
 
     // State update from packed decisions, in state order 0..7.
     const uint8x16_t extract_level_tbl = vld1q_u8(kExtractLevel);
@@ -910,4 +973,458 @@ void av2_trellis_loop_diagonal_st8_neon(const struct tcq_param_t* p, int scan_hi
         }
         scan_hi = scan_lo - 1;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Whole search with compact storage. Nearly all coefficients are small, their candidate levels are 0, 1 and 2: they have
+// a path with 32-bit costs relative to a common base. The others take the general decision above.
+
+// Limits that keep the relative costs within 32 bits for SEARCH_REBASE coefficients, after costs of 0 to SEARCH_COST_CAP.
+// A rate of a small level is below 1 << 14, so that a rate and a distortion each add less than 1 << 26 to a cost. A state
+// that reaches the cap has lost: any two paths meet within 3 coefficients, and these make a difference below the cap. It
+// needs candidates next to the coefficient, thus an index below its limit in get_qidx(), see init_small_coeffs()
+#define SEARCH_MAX_RDMULT (1 << 21)
+#define SEARCH_MAX_DIST (1 << 26)
+#define SEARCH_REBASE 8
+// Below this one the product with a rate has 32 bits
+#define SEARCH_SMALL_RDMULT (1 << 18)
+// Stands for a state that no path reached yet
+#define SEARCH_COST_CAP (1 << 29)
+
+typedef struct SearchState {
+    int64_t   base;
+    int32x4_t cost[2]; // of states 0 to 3 and 4 to 7, relative to base
+    int32x4_t rate[2];
+    // Bytes of the entry of each state in a uint16 table by its state at the start of the diagonal. 0xff if the block ends
+    // inside of the diagonal
+    uint8x16_t start;
+} SearchState;
+
+static AVM_FORCE_INLINE void rebase_costs(SearchState* s) {
+    const int32_t   min = vminvq_s32(vminq_s32(s->cost[0], s->cost[1]));
+    const int32x4_t cap = vdupq_n_s32(SEARCH_COST_CAP);
+    s->base += min;
+    s->cost[0] = vminq_s32(vsubq_s32(s->cost[0], vdupq_n_s32(min)), cap);
+    s->cost[1] = vminq_s32(vsubq_s32(s->cost[1], vdupq_n_s32(min)), cap);
+}
+
+static AVM_FORCE_INLINE uint8x16_t init_start_states(void) {
+    static const uint8_t kStart[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    return vld1q_u8(kStart);
+}
+
+static AVM_FORCE_INLINE uint8x8_t get_start_states(uint8x16_t start) {
+    const uint8x8_t b = vget_low_u8(vuzp1q_u8(start, start));
+    return vorr_u8(vshr_n_u8(b, 1), vcge_u8(b, vdup_n_u8(0x80)));
+}
+
+// Costs and rates from the nodes of a position
+static AVM_FORCE_INLINE void load_search_state(SearchState* s, const tcq_node_t* node) {
+    int64_t min = node[0].rdCost;
+    for (int i = 1; i < TCQ_N_STATES; i++) {
+        min = AVMMIN(min, node[i].rdCost);
+    }
+    int32_t cost[8], rate[8];
+    for (int i = 0; i < TCQ_N_STATES; i++) {
+        cost[i] = (int32_t)AVMMIN(node[i].rdCost - min, SEARCH_COST_CAP);
+        rate[i] = node[i].rate;
+    }
+    s->base    = min;
+    s->cost[0] = vld1q_s32(&cost[0]);
+    s->cost[1] = vld1q_s32(&cost[4]);
+    s->rate[0] = vld1q_s32(&rate[0]);
+    s->rate[1] = vld1q_s32(&rate[4]);
+}
+
+// General decision for a coefficient of any size at any position. Out of line to keep its registers away from the loop
+static NOINLINE void search_coeff(const tcq_param_t* p, int scan_pos, int diag_ctx, const uint8_t* ctx, SearchState* s,
+                                  uint8_t* lev_new, int8_t* prev_st, uint16_t* level, int8_t* prev) {
+    const LV_MAP_COEFF_COST* txb_costs = p->txb_costs;
+    const int                bd        = get_base_diag_ctx(diag_ctx);
+    const int                blk_pos   = p->scan[scan_pos];
+    const tran_low_t         tqc       = p->tcoeff[blk_pos];
+    const int                eob_ctx   = get_lower_levels_ctx_eob(p->bwl, p->txb_height, scan_pos);
+    uint8x8_t                orig      = get_start_states(s->start);
+    const uint8x8_t          coef      = vtbl1_u8(vld1_u8(ctx), orig);
+    const uint8x8_t          base_ctx  = vand_u8(coef, vdup_n_u8(0x0F));
+    tcq_node_t               from[TCQ_N_STATES], to[TCQ_N_STATES];
+    int32_t                  cost[8], rate[8];
+    vst1q_s32(&cost[0], s->cost[0]);
+    vst1q_s32(&cost[4], s->cost[1]);
+    vst1q_s32(&rate[0], s->rate[0]);
+    vst1q_s32(&rate[4], s->rate[1]);
+    for (int i = 0; i < TCQ_N_STATES; i++) {
+        from[i] = (tcq_node_t){.rdCost = s->base + cost[i], .rate = rate[i]};
+    }
+
+    prequant_t    pq;
+    int64x2_t     d01, d23;
+    uint32x4_t    lvl;
+    const int32_t qIdx = get_qidx(tqc, p->quant, scan_pos, p->log_scale);
+    quant_candidates(tqc, &pq, qIdx, get_dqv(p->dequant, blk_pos, p->iqmatrix), p->log_scale, &d01, &d23, &lvl);
+    uint32x4_t r[4], rz0, rz1;
+    uint32x2_t re;
+    if (scan_pos >= 10) {
+        rate_zero_def(load_zero_def(txb_costs, bd), base_ctx, &rz0, &rz1);
+        rates_def(txb_costs, qIdx, lvl, coef, bd, eob_ctx, p->block_eob_rate[scan_pos], r, &re);
+    } else {
+        rate_zero_lf(load_zero_lf(txb_costs, bd), base_ctx, &rz0, &rz1);
+        rates_lf(txb_costs,
+                 &pq,
+                 qIdx,
+                 lvl,
+                 coef,
+                 bd,
+                 get_mid_diag_ctx(diag_ctx),
+                 eob_ctx,
+                 p->block_eob_rate[scan_pos],
+                 blk_pos,
+                 tqc < 0,
+                 p->dc_sign_ctx,
+                 r,
+                 &re);
+    }
+    decide_update(from,
+                  r,
+                  rz0,
+                  rz1,
+                  re,
+                  d01,
+                  d23,
+                  lvl,
+                  p->sharpness == 0,
+                  vdup_n_u32((uint32_t)p->rdmult),
+                  to,
+                  &orig,
+                  lev_new,
+                  prev_st);
+    load_search_state(s, to);
+    for (int i = 0; i < TCQ_N_STATES; i++) {
+        level[i] = (uint16_t)to[i].absLevel;
+        prev[i]  = (int8_t)to[i].prevId;
+    }
+    const uint8x8_t  o2  = vorr_u8(vshl_n_u8(orig, 1), vcge_u8(orig, vdup_n_u8(0x80)));
+    const uint8x16_t odd = vreinterpretq_u8_u16(vdupq_n_u16(0x0100));
+    s->start             = vorrq_u8(vcombine_u8(vzip1_u8(o2, o2), vzip2_u8(o2, o2)), odd);
+}
+
+// Costs of levels 0, 1 and 2 on a diagonal, by context (0 to 7) for quantizers 0 and 1
+typedef struct SmallRates {
+    uint8x16x2_t zero;
+    uint8x16x2_t one;
+    uint8x16x2_t two;
+} SmallRates;
+
+static AVM_FORCE_INLINE void load_small_rates(SmallRates* r, const uint16_t* low_tbl, uint8x16_t zero0,
+                                              uint8x16_t zero1) {
+    const uint16x8x4_t t = vld4q_u16(low_tbl);
+    r->zero.val[0]       = zero0;
+    r->zero.val[1]       = zero1;
+    r->one.val[0]        = vreinterpretq_u8_u16(t.val[1]);
+    r->one.val[1]        = vreinterpretq_u8_u16(t.val[2]);
+    r->two.val[0]        = vreinterpretq_u8_u16(t.val[0]);
+    r->two.val[1]        = vreinterpretq_u8_u16(t.val[3]);
+}
+
+// Constants of the small AC coefficients of a block
+typedef struct SmallCoeffs {
+    int32_t   end; // the magnitude is below this one
+    int32x4_t dq; // dequantized values: level 1 of quantizers 0 and 1, then level 2 of them
+    int32x4_t dist_shift;
+} SmallCoeffs;
+
+// Returns false if the block cannot use 32-bit costs
+static AVM_FORCE_INLINE bool init_small_coeffs(SmallCoeffs* s, const tcq_param_t* p) {
+    const int log_scale = p->log_scale;
+    int32_t   dq[5];
+    for (int qc = 1; qc <= 4; qc++) {
+        dq[qc] = (tran_low_t)ROUND_POWER_OF_TWO_64((tran_high_t)qc * p->dequant[1], QUANT_TABLE_BITS) >> log_scale;
+    }
+    const int dist_shift = 2 * (log_scale - 1) + RDDIV_BITS;
+    if (p->iqmatrix || p->rdmult >= SEARCH_MAX_RDMULT || ((int64_t)dq[4] * dq[4] << dist_shift) >= SEARCH_MAX_DIST) {
+        return false;
+    }
+    // Index at its limit: the candidates are far below the coefficient, and their costs too far apart. A coefficient is
+    // below 1 << 19 (12 bits), so that this needs a small quantizer
+    const int shift     = 16 - log_scale + QUANT_FP_BITS;
+    const int max_quant = AVMMAX(p->quant[0], p->quant[1]);
+    if (((int64_t)max_quant << 19) >> shift >= INT16_MAX) {
+        const int n    = p->txb_height << p->bwl;
+        int32x4_t max0 = vdupq_n_s32(0), max1 = vdupq_n_s32(0);
+        for (int i = 0; i < n; i += 8) {
+            max0 = vmaxq_s32(max0, vabsq_s32(vld1q_s32(&p->tcoeff[i])));
+            max1 = vmaxq_s32(max1, vabsq_s32(vld1q_s32(&p->tcoeff[i + 4])));
+        }
+        if ((int64_t)vmaxvq_s32(vmaxq_s32(max0, max1)) * max_quant >> shift >= INT16_MAX) {
+            return false;
+        }
+    }
+    // Quantized index 1 in get_qidx()
+    const int64_t end   = ((int64_t)2 << shift) + (((int64_t)2 << shift) >> 1);
+    const int32_t v[4]  = {dq[2], dq[1], dq[4], dq[3]};
+    s->dq               = vld1q_s32(v);
+    s->dist_shift       = vdupq_n_s32(dist_shift);
+    s->end              = (int32_t)AVMMIN((end + p->quant[1] - 1) / p->quant[1], dq[4]);
+    return true;
+}
+
+// Decision for a small coefficient. The next state of state i with an even level (0 or 2) is the one of i ^ 1 with an odd
+// level (1): "pair" i is that next state, 0, 4, 1, 5, 6, 2, 7 and 3 for i = 0 to 7
+static AVM_FORCE_INLINE void search_small_coeff(SearchState* s, const SmallCoeffs* small, int32_t abs_coeff,
+                                                const SmallRates* rates, const uint8_t* ctx, const uint16_t* eob_cost,
+                                                uint32_t eob_rate, int try_eob, uint32x4_t v_rdm, const bool large_rdm, uint8_t* lev_new, int8_t* prev_st, uint16_t* level,
+                                                int8_t* prev) {
+    // Distortion added to the one of zero
+    const int32x4_t dist = vshlq_s32(vmulq_s32(small->dq, vsubq_s32(small->dq, vdupq_n_s32(2 * abs_coeff))),
+                                     small->dist_shift);
+    const int32x4_t dist_one = vzip1q_s32(dist, dist);
+
+    // Bytes in the rate tables: context of the start state of each path, quantizer (i >> 1) & 1 of state i
+    static const uint8_t kQuantizer[16] = {0, 1, 0, 1, 16, 17, 16, 17, 0, 1, 0, 1, 16, 17, 16, 17};
+    const uint8x8_t      ctx1           = vld1_u8(ctx);
+    const uint8x8_t      ctx2           = vand_u8(vadd_u8(ctx1, ctx1), vdup_n_u8(0x1E));
+    const uint8x16_t     ctx_pairs      = vzip1q_u8(vcombine_u8(ctx2, ctx2), vcombine_u8(ctx2, ctx2));
+    const uint8x16_t     idx            = vorrq_u8(vqtbl1q_u8(ctx_pairs, s->start), vld1q_u8(kQuantizer));
+
+    const uint16x8_t rz  = vreinterpretq_u16_u8(vqtbl2q_u8(rates->zero, idx));
+    const uint16x8_t ro  = vrev32q_u16(vreinterpretq_u16_u8(vqtbl2q_u8(rates->one, idx)));
+    int32x4_t        rz0 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(rz)));
+    int32x4_t        rz1 = vreinterpretq_s32_u32(vmovl_high_u16(rz));
+    const int32x4_t  ro0 = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(ro)));
+    const int32x4_t  ro1 = vreinterpretq_s32_u32(vmovl_high_u16(ro));
+
+    // Rounded (rate * rdmult) >> AV2_PROB_COST_SHIFT. A large rdmult goes in two parts: the high one needs no rounding
+    const uint32x4_t rdm_lo = large_rdm ? vandq_u32(v_rdm, vdupq_n_u32((1 << AV2_PROB_COST_SHIFT) - 1)) : v_rdm;
+    const int32x4_t  rdm_hi = vreinterpretq_s32_u32(vshrq_n_u32(v_rdm, AV2_PROB_COST_SHIFT));
+#define ADD_RATE(cost, rate)                                                                    \
+    vreinterpretq_s32_u32(vrsraq_n_u32(                                                         \
+        vreinterpretq_u32_s32(large_rdm ? vmlaq_s32(cost, rate, rdm_hi) : (cost)),              \
+        vmulq_u32(vreinterpretq_u32_s32(rate), rdm_lo),                                         \
+        AV2_PROB_COST_SHIFT))
+    int32x4_t       z0 = ADD_RATE(s->cost[0], rz0);
+    int32x4_t       z1 = ADD_RATE(s->cost[1], rz1);
+    const int32x4_t o0 = ADD_RATE(vaddq_s32(vrev64q_s32(s->cost[0]), dist_one), ro0);
+    const int32x4_t o1 = ADD_RATE(vaddq_s32(vrev64q_s32(s->cost[1]), dist_one), ro1);
+
+    const int32x4_t  dist_two = vzip2q_s32(dist, dist);
+    const uint16x8_t rt       = vreinterpretq_u16_u8(vqtbl2q_u8(rates->two, idx));
+    const int32x4_t  rt0      = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(rt)));
+    const int32x4_t  rt1      = vreinterpretq_s32_u32(vmovl_high_u16(rt));
+    const int32x4_t  t0       = ADD_RATE(vaddq_s32(s->cost[0], dist_two), rt0);
+    const int32x4_t  t1       = ADD_RATE(vaddq_s32(s->cost[1], dist_two), rt1);
+
+    // Zero or level 2, that wins if equal
+    const uint32x4_t mt0 = vcgeq_s32(z0, t0);
+    const uint32x4_t mt1 = vcgeq_s32(z1, t1);
+    z0                   = vminq_s32(z0, t0);
+    z1                   = vminq_s32(z1, t1);
+    rz0                  = vbslq_s32(mt0, rt0, rz0);
+    rz1                  = vbslq_s32(mt1, rt1, rz1);
+
+    // Even or odd level
+    const uint32x4_t m0 = vcgtq_s32(z0, o0);
+    const uint32x4_t m1 = vcgtq_s32(z1, o1);
+    int32x4_t        c0 = vminq_s32(z0, o0);
+    const int32x4_t  c1 = vminq_s32(z1, o1);
+    int32x4_t        r0 = vaddq_s32(vbslq_s32(m0, vrev64q_s32(s->rate[0]), s->rate[0]), vbslq_s32(m0, ro0, rz0));
+    const int32x4_t  r1 = vaddq_s32(vbslq_s32(m1, vrev64q_s32(s->rate[1]), s->rate[1]), vbslq_s32(m1, ro1, rz1));
+
+    // From here in the order of the next states
+    static const uint8_t kEvenFrom[16] = {0, 1, 4, 5, 10, 11, 14, 15, 2, 3, 6, 7, 8, 9, 12, 13};
+    static const uint8_t kOddFrom[16]  = {2, 3, 6, 7, 8, 9, 12, 13, 0, 1, 4, 5, 10, 11, 14, 15};
+    static const uint8_t kEvenPrev[8]  = {0, 2, 5, 7, 1, 3, 4, 6};
+    static const uint8_t kOddPrev[8]   = {1, 3, 4, 6, 0, 2, 5, 7};
+    const uint8x16_t     even_from     = vld1q_u8(kEvenFrom);
+    const uint8x16_t     one           = vqtbl1q_u8(
+        vreinterpretq_u8_u16(vuzp1q_u16(vreinterpretq_u16_u32(m0), vreinterpretq_u16_u32(m1))), even_from);
+    s->start           = vbslq_u8(one, vqtbl1q_u8(s->start, vld1q_u8(kOddFrom)), vqtbl1q_u8(s->start, even_from));
+    const uint8x8_t m8 = vmovn_u16(vreinterpretq_u16_u8(one));
+    uint8x8_t       id = vbsl_u8(m8, vld1_u8(kOddPrev), vld1_u8(kEvenPrev));
+    const uint8x16_t two = vqtbl1q_u8(
+        vreinterpretq_u8_u16(vuzp1q_u16(vreinterpretq_u16_u32(mt0), vreinterpretq_u16_u32(mt1))), even_from);
+    uint16x8_t lv = vbslq_u16(vreinterpretq_u16_u8(one),
+                              vdupq_n_u16(1),
+                              vandq_u16(vreinterpretq_u16_u8(two), vdupq_n_u16(2)));
+
+    if (try_eob) {
+        // The block ends here with level 2 (next state 0) or 1 (next state 4), pairs 0 and 1
+        const uint32x2_t re   = vget_low_u32(vaddw_u16(vdupq_n_u32(eob_rate), load_u16_2x1(eob_cost)));
+        const int32x2_t  dist2 = vget_low_s32(vuzp1q_s32(vextq_s32(dist, dist, 2), dist));
+        const int64x2_t  e64 = vaddw_s32(
+            vreinterpretq_s64_u64(vrshrq_n_u64(vmull_u32(re, vget_low_u32(v_rdm)), AV2_PROB_COST_SHIFT)), dist2);
+        // The path starts here, its cost has to be relative to the base too
+        const int64x2_t  path = vaddw_s32(vdupq_n_s64(s->base), vget_low_s32(c0));
+        const uint64x2_t me   = vcgtq_s64(path, e64);
+        const uint32x2_t me32 = vmovn_u64(me);
+        if (vget_lane_u64(vreinterpret_u64_u32(me32), 0)) {
+            const int32x2_t  e     = vmovn_s64(vsubq_s64(e64, vdupq_n_s64(s->base)));
+            const uint32x4_t mq    = vcombine_u32(me32, vdup_n_u32(0));
+            const uint64x2_t ended = vandq_u64(me, vdupq_n_u64(0xffff)); // states 0 and 4 in 16 bits
+            const uint16x8_t lv_e  = vreinterpretq_u16_u64(vcombine_u64(vcreate_u64(2), vcreate_u64(1)));
+            c0                     = vbslq_s32(mq, vcombine_s32(e, e), c0);
+            r0                     = vbslq_s32(mq, vcombine_s32(vreinterpret_s32_u32(re), vdup_n_s32(0)), r0);
+            s->start               = vorrq_u8(s->start, vreinterpretq_u8_u64(ended));
+            lv                     = vbslq_u16(vreinterpretq_u16_u64(ended), lv_e, lv);
+            id                     = vorr_u8(id, vmovn_u16(vreinterpretq_u16_u64(ended)));
+        }
+    }
+#undef ADD_RATE
+
+    // Pairs {0 4 1 5} {6 2 7 3} to {0 1 2 3} {4 5 6 7}
+#define NEXT_STATES(out, a, b)                                                                              \
+    do {                                                                                                    \
+        const int64x2_t s0167 = vreinterpretq_s64_s32(vuzp1q_s32(a, b));                                    \
+        const int64x2_t s4523 = vreinterpretq_s64_s32(vuzp2q_s32(a, b));                                    \
+        (out)[0]              = vreinterpretq_s32_s64(vcopyq_laneq_s64(s0167, 1, s4523, 1));                \
+        (out)[1]              = vreinterpretq_s32_s64(vcopyq_laneq_s64(s4523, 1, s0167, 1));                \
+    } while (0)
+    NEXT_STATES(s->cost, c0, c1);
+    NEXT_STATES(s->rate, r0, r1);
+#undef NEXT_STATES
+
+    vst1q_u16(level, lv);
+    vst1_u8((uint8_t*)prev, id);
+    vst1_u8((uint8_t*)prev_st, id);
+    vst1_u8(lev_new, vmovn_u16(lv));
+}
+
+static AVM_FORCE_INLINE int trellis_search(const tcq_param_t* p, int first_scan_pos, tcq_ctx_t* tcq_ctx,
+                                           const tcq_node_t* trellis, tran_low_t* qcoeff, tran_low_t* dqcoeff,
+                                           int* min_rate, int64_t* min_cost, const SmallCoeffs small,
+                                           const bool large_rdm) {
+    const int16_t*           scan           = p->scan;
+    const uint16_t*          block_eob_rate = p->block_eob_rate;
+    const LV_MAP_COEFF_COST* txb_costs      = p->txb_costs;
+    const int                bwl            = p->bwl;
+    const int                height         = p->txb_height;
+    const uint32x4_t         v_rdm          = vdupq_n_u32((uint32_t)p->rdmult);
+
+    // Decision of each state at each position
+    uint16_t level[MAX_TRELLIS][TCQ_N_STATES];
+    int8_t   prev[MAX_TRELLIS][TCQ_N_STATES];
+
+    SearchState       state;
+    const tcq_node_t* first = &trellis[first_scan_pos << TCQ_N_STATES_LOG];
+    load_search_state(&state, first);
+    for (int i = 0; i < TCQ_N_STATES; i++) {
+        level[first_scan_pos][i] = (uint16_t)first[i].absLevel;
+        prev[first_scan_pos][i]  = (int8_t)first[i].prevId;
+    }
+
+    for (int scan_hi = first_scan_pos - 1; scan_hi >= 0;) {
+        const int blk_pos  = scan[scan_hi];
+        const int row      = blk_pos >> bwl;
+        const int col      = blk_pos - (row << bwl);
+        const int cnt      = AVMMIN(height - 1 - row, col) + 1;
+        const int scan_lo  = scan_hi + 1 - cnt;
+        const int lf       = scan_hi < 10;
+        const int diag_ctx = get_diag_ctx_neon(lf, blk_pos, scan_lo, bwl);
+        const int bd       = get_base_diag_ctx(diag_ctx);
+
+        SmallRates rates;
+        const uint16_t(*eob_costs)[2];
+        if (lf) {
+            // The base context is at most 6 except for DC, so 8 entries cover it
+            load_small_rates(&rates,
+                             &txb_costs->base_lf_cost_low_tbl[0][bd][0][0],
+                             vld1q_u8((const uint8_t*)&txb_costs->base_lf_cost_zero[0][bd]),
+                             vld1q_u8((const uint8_t*)&txb_costs->base_lf_cost_zero[1][bd]));
+            eob_costs = txb_costs->base_lf_eob_cost_tbl[0];
+        } else {
+            const uint8x16x2_t zero = load_zero_def(txb_costs, bd);
+            load_small_rates(&rates, &txb_costs->base_cost_low_tbl[0][bd][0][0], zero.val[0], zero.val[1]);
+            eob_costs = txb_costs->base_eob_cost_tbl[0];
+        }
+        const int32_t small_end = scan_hi != 0 ? small.end : 0;
+        state.start             = init_start_states();
+        rebase_costs(&state);
+
+        const tran_low_t* tcoeff  = &p->tcoeff[blk_pos];
+        const int         pos_inc = (1 << bwl) - 1;
+        const uint8_t*    ctx     = tcq_ctx->ctx[col];
+        uint8_t*          lev_new = tcq_ctx->lev_new[col];
+        int8_t*           prev_st = tcq_ctx->prev_st[col];
+        for (int scan_pos = scan_hi; scan_pos >= scan_lo; --scan_pos) {
+            const int32_t abs_coeff = abs(*tcoeff);
+            if ((scan_hi - scan_pos) % SEARCH_REBASE == SEARCH_REBASE - 1) {
+                rebase_costs(&state);
+            }
+            if (abs_coeff < small_end) {
+                const uint16_t* const eob_cost = eob_costs[get_lower_levels_ctx_eob(bwl, height, scan_pos)];
+                search_small_coeff(&state,
+                                   &small,
+                                   abs_coeff,
+                                   &rates,
+                                   ctx,
+                                   eob_cost,
+                                   block_eob_rate[scan_pos],
+                                   p->sharpness == 0,
+                                   v_rdm,
+                                   large_rdm,
+                                   lev_new,
+                                   prev_st,
+                                   level[scan_pos],
+                                   prev[scan_pos]);
+            } else {
+                SearchState s = state;
+                search_coeff(p, scan_pos, diag_ctx, ctx, &s, lev_new, prev_st, level[scan_pos], prev[scan_pos]);
+                state = s;
+            }
+            tcoeff += pos_inc;
+            ctx -= TCQ_MAX_STATES;
+            lev_new -= TCQ_MAX_STATES;
+            prev_st -= TCQ_MAX_STATES;
+        }
+        if (scan_hi != 0) {
+            update_diag_ctx(tcq_ctx, get_start_states(state.start), row + cnt - 1, col + 1 - cnt, bwl);
+        }
+        scan_hi = scan_lo - 1;
+    }
+
+    // Best state, then back along its path
+    int32_t cost[8], rate[8];
+    vst1q_s32(&cost[0], state.cost[0]);
+    vst1q_s32(&cost[4], state.cost[1]);
+    vst1q_s32(&rate[0], state.rate[0]);
+    vst1q_s32(&rate[4], state.rate[1]);
+    int st = 0;
+    for (int i = 1; i < TCQ_N_STATES; i++) {
+        if (cost[i] < cost[st]) {
+            st = i;
+        }
+    }
+    *min_cost         = state.base + cost[st];
+    *min_rate         = rate[st];
+    const int shift   = QUANT_TABLE_BITS;
+    int       pos     = 0;
+    int64_t   dqv     = p->dequant[0];
+    for (; st >= 0; pos++) {
+        const int blk_pos = scan[pos];
+        const int lev     = level[pos][st];
+        st                = prev[pos][st];
+        const int sign    = p->tcoeff[blk_pos] >> 31;
+        const int qc      = lev == 0 ? 0 : 2 * lev - (st >= 0 ? tcq_quant(st) : 0);
+        const int dqc     = (tran_low_t)ROUND_POWER_OF_TWO_64(qc * dqv, shift) >> p->log_scale;
+        qcoeff[blk_pos]   = (lev ^ sign) - sign;
+        dqcoeff[blk_pos]  = (dqc ^ sign) - sign;
+        dqv               = p->dequant[1];
+    }
+    const int eob = pos;
+    for (; pos <= first_scan_pos; pos++) {
+        qcoeff[scan[pos]]  = 0;
+        dqcoeff[scan[pos]] = 0;
+    }
+    return eob;
+}
+
+int av2_trellis_search_st8_neon(const struct tcq_param_t* p, int first_scan_pos, struct tcq_ctx_t* tcq_ctx,
+                                struct tcq_node_t* trellis, tran_low_t* qcoeff, tran_low_t* dqcoeff, int* min_rate,
+                                int64_t* min_cost) {
+    SmallCoeffs small;
+    if (first_scan_pos == 0 || !init_small_coeffs(&small, p)) {
+        return av2_trellis_search_st8_c(p, first_scan_pos, tcq_ctx, trellis, qcoeff, dqcoeff, min_rate, min_cost);
+    }
+    return p->rdmult < SEARCH_SMALL_RDMULT
+        ? trellis_search(p, first_scan_pos, tcq_ctx, trellis, qcoeff, dqcoeff, min_rate, min_cost, small, false)
+        : trellis_search(p, first_scan_pos, tcq_ctx, trellis, qcoeff, dqcoeff, min_rate, min_cost, small, true);
 }

@@ -209,6 +209,8 @@ typedef struct SvtAv2EncConfiguration {
      * 0 is the highest quality regular mode but is the slowest,
      * SVT_AV2_MAX_SUPPORTED_PRESET is the fastest supported mode. Faster presets
      * are mapped to SVT_AV2_MAX_SUPPORTED_PRESET with a warning.
+     * The experimental real-time mode (rtc = 1) uses presets 7 to 13 instead. 13 is 12 with less work per picture and
+     * different filter and mode choices.
      *
      * Min value is -2.
      * Max value is SVT_AV2_MAX_SUPPORTED_PRESET (5).
@@ -625,7 +627,8 @@ typedef struct SvtAv2EncConfiguration {
 
     /* Log 2 Tile Rows and columns . 0 means no tiling,1 means that we split the dimension
         * into 2
-        * Default is 0. */
+        * Default is -1 for both: no tiles, or in real-time mode with several threads up to 4 tiles,
+        * depending on the picture size. With one of them set, the other is 0. */
     int32_t tile_columns;
     int32_t tile_rows;
 

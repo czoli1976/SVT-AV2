@@ -191,7 +191,7 @@ void svt_aom_init_xd(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_
         x->mv_costs    = &ctx->md_rate_est_ctx->mv_costs;
         x->rdmult      = (int)(ctx->hbd_md ? ctx->rdmult[SVT_10_BIT_MD] : ctx->rdmult[SVT_8_BIT_MD]);
         av2_set_mv_limits(&cm->mi_params, &x->mv_limits, mi_row, mi_col, bh, bw, AVM_BORDER_IN_PIXELS);
-        av2_tile_init(&xd->tile, cm, 0, 0); //TODO: get from sb
+        av2_tile_init(&xd->tile, cm, ctx->tile_index / cm->tiles.cols, ctx->tile_index % cm->tiles.cols);
         set_offsets(cm, xd, bsize, mi_row, mi_col, bw, bh, x_mis, y_mis, pc_tree->parent, pc_tree->index);
 
         // The tree the mode info belongs to. Initialize the chroma related parameters
@@ -491,7 +491,9 @@ void svt_aom_update_mi_map(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_
 
         const MV_REFERENCE_FRAME rf[2]    = {mbmi->ref_frame[0], mbmi->ref_frame[1]};
         const int8_t             ref_type = rf[0];
-        if (has_second_drl(mbmi)) {
+        if (ctx->pd_pass == PD_PASS_0) {
+            // The block kept no lists, see svt_aom_product_full_mode_decision(): the next block makes its own
+        } else if (has_second_drl(mbmi)) {
             memcpy(xd->ref_mv_stack[rf[0]],
                    blk_ptr->mbmi_ext_frame.ref_mv_stack[0],
                    sizeof(blk_ptr->mbmi_ext_frame.ref_mv_stack[0]));
@@ -530,9 +532,9 @@ void svt_aom_update_mi_map(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_
         if (ctx->bank_id != blk_ptr->initial_bank_id) {
             const BankSave* const save = blk_ptr->initial_bank;
             assert(save && save->filled);
-            xd->ref_mv_bank = save->ref_mv_bank;
+            av2_copy_ref_mv_bank(&xd->ref_mv_bank, &save->ref_mv_bank);
             if (warp_state) {
-                xd->warp_param_bank = save->warp_param_bank;
+                av2_copy_warp_param_bank(&xd->warp_param_bank, &save->warp_param_bank);
             }
         }
         svt_aom_new_bank_id(ctx);

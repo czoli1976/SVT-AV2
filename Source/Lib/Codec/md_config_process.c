@@ -194,6 +194,14 @@ static void init_frame_rate_tables(PictureControlSet* pcs) {
     svt_av2_fill_coeff_costs(&md_rate_est_ctx->coeff_costs, &pcs->md_frame_context, av2_num_planes(cm));
 }
 
+// Reset the picture level data the tile groups share, before any of them starts
+static void reset_pic_for_enc_dec(PictureControlSet* pcs) {
+    pcs->ppcs->pcs_total_rate = 0;
+    if (pcs->segmentation_neighbor_map->data != NULL) {
+        SVT_MEMSET(pcs->segmentation_neighbor_map->data, ~0, pcs->segmentation_neighbor_map->map_size);
+    }
+}
+
 static void set_primary_ref_frame(AV2_COMMON* const cm);
 
 // Perform initializations needed for MD
@@ -204,6 +212,7 @@ void mdc_init_qp_update(PictureControlSet* pcs) {
     pcs->skip_coded_area    = 0;
     pcs->hp_coded_area      = 0;
     pcs->avg_cnt_zeromv     = 0;
+    reset_pic_for_enc_dec(pcs);
     pcs->bawp_eligible_area = 0;
     pcs->bawp_used_area     = 0;
     svt_av2_qm_init(pcs->ppcs);
@@ -453,6 +462,9 @@ static void derive_inter_coeff_level(PictureControlSet* pcs) {
 
 // CDEF_FAST_SEARCH_LVL3 strength indices with secondary strength 0 (index = pri_idx * 2 + sec_idx)
 #define CDEF_LVL3_SEC0_MASK ((uint16_t)0x155)
+// Primary / secondary strengths 0/0, 0/2, 2/0, 4/2 for luma and 0/0, 2/0 for chroma
+#define CDEF_LVL3_FEW_LUMA_MASK ((uint16_t)0x27)
+#define CDEF_LVL3_FEW_CHROMA_MASK ((uint16_t)0x5)
 
 // Add the CDEF strengths of the two nearest references to the candidate masks (best_ref_fs: best strength only, shared
 // by luma and chroma). Return false if a reference strength is not part of the search method
@@ -513,10 +525,11 @@ static void set_cdef_cand_masks(PictureControlSet* pcs) {
             return;
         }
     }
-    // No reference candidates: search the strengths with secondary strength 0
+    // No reference candidates: search the strengths with secondary strength 0, or a few of both kinds
     if (cdef_ctrls->sec0_only) {
-        cdef_ctrls->cand_mask[0] = CDEF_LVL3_SEC0_MASK;
-        cdef_ctrls->cand_mask[1] = CDEF_LVL3_SEC0_MASK;
+        const bool few           = cdef_ctrls->sec0_only == 2;
+        cdef_ctrls->cand_mask[0] = few ? CDEF_LVL3_FEW_LUMA_MASK : CDEF_LVL3_SEC0_MASK;
+        cdef_ctrls->cand_mask[1] = few ? CDEF_LVL3_FEW_CHROMA_MASK : CDEF_LVL3_SEC0_MASK;
     }
 }
 
@@ -776,7 +789,7 @@ SvtErrorType svt_aom_mode_decision_configuration_kernel_iter(void* context) {
         pcs->max_me_clpx               = 0;
         pcs->avg_me_clpx               = 0;
 
-        enc_setup_mi(&pcs->ppcs->av2_cm->mi_params, scs->allintra || scs->static_config.rtc || pcs->enc_mode <= ENC_M1);
+        enc_setup_mi(&pcs->ppcs->av2_cm->mi_params, scs->allintra || pcs->enc_mode <= ENC_M1);
         av2_setup_skip_mode_allowed(pcs->ppcs->av2_cm);
         //CHKN note: avm also shut skip mode for one sided references
         //CHKN TODO: if MD would not choose skip mode, then we can disable it
@@ -891,6 +904,7 @@ SvtErrorType svt_aom_mode_decision_configuration_kernel_iter(void* context) {
         pcs->skip_coded_area    = 0;
         pcs->hp_coded_area      = 0;
         pcs->avg_cnt_zeromv     = 0;
+        reset_pic_for_enc_dec(pcs);
         pcs->bawp_eligible_area = 0;
         pcs->bawp_used_area     = 0;
         // Init block selection

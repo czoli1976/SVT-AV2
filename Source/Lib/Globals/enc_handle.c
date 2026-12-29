@@ -241,6 +241,22 @@ static bool is_pic_dimension_single_sb(uint32_t sb_size, uint16_t pic_dimension)
     return ((pic_dimension + sb_size - 1) / sb_size) == 1;
 }
 
+#define RTC_MIN_TILE_SIDE 128
+
+/*
+Real-time encoding codes one picture at a time, and few blocks of a small picture can be coded together. With 2x2 tiles
+the threads find more of them. More tiles cost bitrate and are hardly faster. No split makes a side shorter than
+RTC_MIN_TILE_SIDE, so small pictures get 2 tiles or 1.
+*/
+void svt_aom_get_rtc_tiles(uint32_t width, uint32_t height, uint32_t lp, int32_t* log2_rows, int32_t* log2_cols) {
+    *log2_rows = *log2_cols = 0;
+    if (lp <= PARALLEL_LEVEL_1) {
+        return;
+    }
+    *log2_rows = height >= 2 * RTC_MIN_TILE_SIDE;
+    *log2_cols = width >= 2 * RTC_MIN_TILE_SIDE;
+}
+
 /*********************************************************************************
 * set_segments_numbers: Set the segment numbers for difference processes
 ***********************************************************************************/
@@ -273,9 +289,10 @@ void set_segments_numbers(SequenceControlSet* scs) {
     // Segments will be parallelized within a tile group
     // We can use tile group to control the threads/parallelism in ED stage
     // NOTE:1 col will have better perf for segments for large resolutions
-    //by default, do not use tile prallel. to enable, one can set one tile-group per tile.
-    scs->tile_group_col_count_array = 1;
-    scs->tile_group_row_count_array = 1;
+    // With several threads, every tile is a group and has its own wavefront.
+    const bool tile_par             = lp > PARALLEL_LEVEL_1;
+    scs->tile_group_col_count_array = tile_par ? 1 << scs->static_config.tile_columns : 1;
+    scs->tile_group_row_count_array = tile_par ? 1 << scs->static_config.tile_rows : 1;
 
     // TPL processed in 64x64 blocks, so check width against 64x64 block size (even if SB is 128x128)
     scs->tpl_segment_row_count_array = (lp == PARALLEL_LEVEL_1 ||
@@ -581,8 +598,9 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
     max_tpl_proc = scs->tpl ? get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, 64) : 1;
     max_mdc_proc = scs->picture_control_set_pool_init_count_child;
     max_md_proc  = scs->picture_control_set_pool_init_count_child *
-        get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, scs->super_block_size);
-    max_ec_proc   = scs->picture_control_set_pool_init_count_child;
+        MAX(get_max_wavefronts(scs->max_input_luma_width, scs->max_input_luma_height, scs->super_block_size),
+            tile_count > 1 ? 2 * tile_count : 1);
+    max_ec_proc   = scs->picture_control_set_pool_init_count_child * tile_count;
     max_dlf_proc  = scs->picture_control_set_pool_init_count_child;
     max_cdef_proc = scs->picture_control_set_pool_init_count_child * scs->cdef_segment_column_count *
         scs->cdef_segment_row_count;
@@ -625,11 +643,18 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
         scs->total_process_init_count += (scs->tpl_disp_process_init_count = clamp(6, 1, max_tpl_proc));
         scs->total_process_init_count += (scs->mode_decision_configuration_process_init_count = clamp(
                                               2, 1, max_mdc_proc));
-        scs->total_process_init_count += (scs->enc_dec_process_init_count = clamp(
-                                              scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 6 : 4,
-                                              scs->picture_control_set_pool_init_count_child,
-                                              max_md_proc));
-        scs->total_process_init_count += (scs->entropy_coding_process_init_count = clamp(2, 1, max_ec_proc));
+        // Real-time encoding codes one picture at a time, and its delay depends on the threads: each level gives
+        // the same number at every resolution (3 at level 2)
+        uint32_t enc_dec_processes = scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 6 : 4;
+        if (scs->static_config.rtc) {
+            enc_dec_processes = lp <= PARALLEL_LEVEL_3 ? 4 : lp <= PARALLEL_LEVEL_4 ? 6 : 8;
+        }
+        scs->total_process_init_count +=
+            (scs->enc_dec_process_init_count = clamp(
+                 enc_dec_processes, scs->picture_control_set_pool_init_count_child, max_md_proc));
+        scs->total_process_init_count +=
+            (scs->entropy_coding_process_init_count = clamp(
+                 MAX(2, MIN(tile_count, scs->enc_dec_process_init_count)), 1, max_ec_proc));
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(2, 1, max_dlf_proc));
         scs->total_process_init_count += (scs->cdef_process_init_count = clamp(6, 1, max_cdef_proc));
         scs->total_process_init_count += (scs->rest_process_init_count = clamp(2, 1, max_rest_proc));
@@ -673,6 +698,16 @@ static SvtErrorType load_default_buffer_configuration_settings(SequenceControlSe
         scs->total_process_init_count += (scs->dlf_process_init_count = clamp(8, 1, max_dlf_proc));
         scs->total_process_init_count += (scs->cdef_process_init_count = clamp(8, 1, max_cdef_proc));
         scs->total_process_init_count += (scs->rest_process_init_count = clamp(10, 1, max_rest_proc));
+    }
+
+    if (scs->tile_group_col_count_array * scs->tile_group_row_count_array > 1) {
+        // The threads post tasks to themselves. A picture has one task at most for each SB row of each tile group, and
+        // each thread keeps one while it codes: with these objects they never wait for a free one
+        const uint32_t sb_rows = (scs->max_input_luma_height + BLOCK_SIZE_64 - 1) / BLOCK_SIZE_64;
+        scs->mode_decision_configuration_fifo_init_count = MAX(
+            scs->mode_decision_configuration_fifo_init_count,
+            scs->picture_control_set_pool_init_count_child * scs->tile_group_col_count_array * sb_rows +
+                scs->enc_dec_process_init_count);
     }
 
     scs->total_process_init_count += 6; // single processes count
@@ -928,6 +963,9 @@ static void svt_enc_handle_dctor(Ptr p) {
     SVT_DELETE(enc_handle_ptr->picture_manager_context_ptr);
     SVT_DELETE(enc_handle_ptr->rate_control_context_ptr);
     SVT_DELETE(enc_handle_ptr->packetization_context_ptr);
+#if CONFIG_SINGLE_THREAD_KERNEL
+    SVT_DESTROY_MUTEX(enc_handle_ptr->kernel_dispatcher.api_mutex);
+#endif
 }
 
 /**********************************
@@ -1335,6 +1373,29 @@ static SvtErrorType attach_single_thread_dispatcher(EncHandle* enc_handle_ptr) {
 static bool enc_is_running(const SvtComponentType* svt_enc_component) {
     const EncHandle* enc_handle = svt_enc_component ? (const EncHandle*)svt_enc_component->p_component_private : NULL;
     return enc_handle && enc_handle->initialized && !enc_handle->deinitialized;
+}
+
+// With lp 1 the kernels run inside the API calls, so that calls from different threads must take turns. Returns the
+// mutex to unlock, NULL with worker threads.
+static Handle lock_api(const SvtComponentType* svt_enc_component) {
+    Handle mutex = NULL;
+#if CONFIG_SINGLE_THREAD_KERNEL
+    if (enc_is_running(svt_enc_component)) {
+        mutex = ((EncHandle*)svt_enc_component->p_component_private)->kernel_dispatcher.api_mutex;
+    }
+    if (mutex) {
+        svt_block_on_mutex(mutex);
+    }
+#else
+    (void)svt_enc_component;
+#endif
+    return mutex;
+}
+
+static void unlock_api(Handle mutex) {
+    if (mutex) {
+        svt_release_mutex(mutex);
+    }
 }
 
 SVT_API SvtErrorType svt_av2_enc_init(SvtComponentType* svt_enc_component) {
@@ -1912,6 +1973,7 @@ SVT_API SvtErrorType svt_av2_enc_init(SvtComponentType* svt_enc_component) {
 
 #if CONFIG_SINGLE_THREAD_KERNEL
     if (single_thread) {
+        SVT_CREATE_MUTEX(enc_handle_ptr->kernel_dispatcher.api_mutex);
         return_error = attach_single_thread_dispatcher(enc_handle_ptr);
         if (return_error != SVT_ErrorNone) {
             return return_error;
@@ -2575,6 +2637,10 @@ static void tf_ld_controls(SequenceControlSet* scs, uint8_t tf_level) {
     scs->tf_params_per_type[0].enable_8x8_pred = 0;
     scs->tf_params_per_type[1].enable_8x8_pred = 0;
     scs->tf_params_per_type[2].enable_8x8_pred = 0;
+    // LD TF runs no ME, so tf_get_block() must not read ME results
+    for (int i = 0; i < 3; i++) {
+        scs->tf_params_per_type[i].use_pred_64x64_only_th = (uint8_t)~0;
+    }
 }
 
 void tf_controls(SequenceControlSet* scs, uint8_t tf_level) {
@@ -3652,6 +3718,13 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
 
     scs->static_config.source_width  = scs->max_input_luma_width;
     scs->static_config.source_height = scs->max_input_luma_height;
+    if (scs->static_config.rtc && scs->tiles_not_set && scs->static_config.resize_mode == RESIZE_NONE) {
+        svt_aom_get_rtc_tiles(scs->max_input_luma_width,
+                              scs->max_input_luma_height,
+                              scs->static_config.level_of_parallelism,
+                              &scs->static_config.tile_rows,
+                              &scs->static_config.tile_columns);
+    }
     if (scs->static_config.resize_mode > RESIZE_NONE) {
         if (scs->static_config.tile_rows || scs->static_config.tile_columns) {
             // disable tiles if resize is on
@@ -3999,9 +4072,9 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
             scs->static_config.enc_mode = ENC_M9;
         }
     } else if (scs->static_config.rtc) {
-        if (scs->static_config.enc_mode > ENC_M12) {
-            SVT_WARN("Preset M%d is mapped to M12.\n", scs->static_config.enc_mode);
-            scs->static_config.enc_mode = ENC_M12;
+        if (scs->static_config.enc_mode > ENC_M13) {
+            SVT_WARN("Preset M%d is mapped to M13.\n", scs->static_config.enc_mode);
+            scs->static_config.enc_mode = ENC_M13;
         }
     }
 
@@ -4082,7 +4155,8 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     // MD Parameters
     scs->enable_hbd_mode_decision = config_struct->encoder_bit_depth > 8 ? DEFAULT : 0;
     {
-        if (config_struct->tile_rows == DEFAULT && config_struct->tile_columns == DEFAULT) {
+        scs->tiles_not_set = config_struct->tile_rows == DEFAULT && config_struct->tile_columns == DEFAULT;
+        if (scs->tiles_not_set) {
             scs->static_config.tile_rows    = 0;
             scs->static_config.tile_columns = 0;
 
@@ -4117,10 +4191,11 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     scs->static_config.tune                = config_struct->tune;
     scs->static_config.hierarchical_levels = config_struct->hierarchical_levels;
 
-    if (scs->static_config.rtc && scs->static_config.hierarchical_levels == 0) {
-        scs->static_config.hierarchical_levels = HIERARCHICAL_LEVELS_AUTO;
+    // Set on every call: the parameters can be set again before the encoder is initialized
+    scs->use_flat_ipp = scs->static_config.rtc && scs->static_config.hierarchical_levels == 0;
+    if (scs->use_flat_ipp) {
         // Mimic flat prediction structure
-        scs->use_flat_ipp = 1;
+        scs->static_config.hierarchical_levels = HIERARCHICAL_LEVELS_AUTO;
     }
 #if FORCE_FLAT_IPP
     scs->use_flat_ipp = 1;
@@ -5059,7 +5134,10 @@ static SvtErrorType validate_on_the_fly_settings(SvtBufferHeaderType* input_ptr,
         }
         if (node->node_type == RES_CHANGE_EVENT) {
             SvtAv2InputPicDef* node_data = (SvtAv2InputPicDef*)node->data;
-            if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
+            if (scs->static_config.rtc) {
+                SVT_ERROR("Resolution change on the fly is not supported in RTC mode. Restart the encoder instead\n");
+                return SVT_ErrorBadParameter;
+            } else if (input_ptr->pic_type != SVT_AV2_KEY_PICTURE) {
                 SVT_ERROR("Resolution change on the fly not supported for non key frames\n");
                 return SVT_ErrorBadParameter;
             } else if ((node_data->input_luma_height > scs->max_initial_input_luma_height) ||
@@ -5158,7 +5236,7 @@ static bool temporal_unit_complete(uint64_t pictures_received, uint8_t num_views
 /**********************************
 * Empty This Buffer
 **********************************/
-SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
     if (!p_buffer) {
         return SVT_ErrorBadParameter;
     }
@@ -5172,6 +5250,7 @@ SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_componen
     ObjectWrapper*       eb_wrapper_ptr = NULL;
     ObjectWrapper*       input_cmd_wrp  = NULL;
     SvtBufferHeaderType* app_hdr        = p_buffer;
+    SvtBufferHeaderType  eos_hdr;
 
     SequenceControlSet* scs = enc_handle_ptr->scs_instance->scs;
     // A picture has its three planes, and only an EOS comes without a picture. Nothing but an EOS follows the EOS.
@@ -5236,6 +5315,10 @@ SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_componen
         if (!(p_buffer->flags & SVT_BUFFERFLAG_EOS)) {
             return SVT_ErrorBadParameter;
         }
+        // The end of stream still goes through, without the settings that were refused
+        eos_hdr               = *p_buffer;
+        eos_hdr.p_app_private = NULL;
+        app_hdr               = &eos_hdr;
     }
 
     // Get new Luma-8b buffer
@@ -5340,6 +5423,13 @@ SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_componen
     return return_val;
 }
 
+SVT_API SvtErrorType svt_av2_enc_send_picture(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+    const Handle       mutex  = lock_api(svt_enc_component);
+    const SvtErrorType status = send_picture(svt_enc_component, p_buffer);
+    unlock_api(mutex);
+    return status;
+}
+
 static void copy_output_recon_buffer(SvtBufferHeaderType* dst, SvtBufferHeaderType* src) {
     // copy output Bitstream fileds
     dst->size          = src->size;
@@ -5368,8 +5458,8 @@ static void copy_output_recon_buffer(SvtBufferHeaderType* dst, SvtBufferHeaderTy
 /**********************************
 * svt_av2_enc_get_packet sends out packet
 **********************************/
-SVT_API SvtErrorType svt_av2_enc_get_packet(SvtComponentType* svt_enc_component, SvtBufferHeaderType** p_buffer,
-                                            unsigned char pic_send_done) {
+static SvtErrorType get_packet(SvtComponentType* svt_enc_component, SvtBufferHeaderType** p_buffer,
+                               unsigned char pic_send_done) {
     if (!p_buffer) {
         return SVT_ErrorBadParameter;
     }
@@ -5435,13 +5525,31 @@ SVT_API SvtErrorType svt_av2_enc_get_packet(SvtComponentType* svt_enc_component,
     return return_error;
 }
 
+SVT_API SvtErrorType svt_av2_enc_get_packet(SvtComponentType* svt_enc_component, SvtBufferHeaderType** p_buffer,
+                                            unsigned char pic_send_done) {
+    const Handle       mutex  = lock_api(svt_enc_component);
+    const SvtErrorType status = get_packet(svt_enc_component, p_buffer, pic_send_done);
+    unlock_api(mutex);
+    return status;
+}
+
 SVT_API void svt_av2_enc_release_out_buffer(SvtBufferHeaderType** p_buffer) {
     if (p_buffer && *p_buffer && (*p_buffer)->wrapper_ptr) {
+        Handle mutex = NULL;
+#if CONFIG_SINGLE_THREAD_KERNEL
+        const SvtKernelDispatcher* dispatcher =
+            ((ObjectWrapper*)(*p_buffer)->wrapper_ptr)->system_resource_ptr->empty_queue->dispatcher;
+        mutex = dispatcher ? dispatcher->api_mutex : NULL;
+        if (mutex) {
+            svt_block_on_mutex(mutex);
+        }
+#endif
         if ((*p_buffer)->p_buffer) {
             SVT_FREE((*p_buffer)->p_buffer);
         }
         // Release out put buffer back into the pool
         svt_release_object((ObjectWrapper*)(*p_buffer)->wrapper_ptr);
+        unlock_api(mutex);
     }
     return;
 }
@@ -5449,7 +5557,7 @@ SVT_API void svt_av2_enc_release_out_buffer(SvtBufferHeaderType** p_buffer) {
 /**********************************
 * Fill This Buffer
 **********************************/
-SVT_API SvtErrorType svt_av2_get_recon(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+static SvtErrorType get_recon(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
     if (!p_buffer || !enc_is_running(svt_enc_component)) {
         return SVT_ErrorBadParameter;
     }
@@ -5494,6 +5602,13 @@ SVT_API SvtErrorType svt_av2_get_recon(SvtComponentType* svt_enc_component, SvtB
     }
 
     return return_error;
+}
+
+SVT_API SvtErrorType svt_av2_get_recon(SvtComponentType* svt_enc_component, SvtBufferHeaderType* p_buffer) {
+    const Handle       mutex  = lock_api(svt_enc_component);
+    const SvtErrorType status = get_recon(svt_enc_component, p_buffer);
+    unlock_api(mutex);
+    return status;
 }
 
 /**********************************

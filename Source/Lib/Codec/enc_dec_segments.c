@@ -17,7 +17,7 @@
 static void enc_dec_segments_dctor(Ptr p) {
     EncDecSegments* obj = (EncDecSegments*)p;
     uint32_t        row_index;
-    for (row_index = 0; row_index < obj->segment_max_row_count; ++row_index) {
+    for (row_index = 0; obj->row_array && row_index < obj->segment_max_row_count; ++row_index) {
         SVT_DESTROY_MUTEX(obj->row_array[row_index].assignment_mutex);
     }
     SVT_DESTROY_MUTEX(obj->dep_map.update_mutex);
@@ -26,6 +26,8 @@ static void enc_dec_segments_dctor(Ptr p) {
     SVT_FREE_ARRAY(obj->valid_sb_count_array);
     SVT_FREE_ARRAY(obj->dep_map.dependency_map);
     SVT_FREE_ARRAY(obj->row_array);
+    SVT_FREE_ARRAY(obj->segment_time);
+    SVT_FREE_ARRAY(obj->chain_time);
 
     SVT_FREE_ARRAY(obj->dep_map.dependency_map);
     SVT_FREE_ARRAY(obj->valid_sb_count_array);
@@ -52,6 +54,9 @@ SvtErrorType svt_aom_enc_dec_segments_ctor(EncDecSegments* segments_ptr, uint32_
 
     // Dependency map
     SVT_MALLOC_ARRAY(segments_ptr->dep_map.dependency_map, segments_ptr->segment_max_total_count);
+
+    SVT_CALLOC_ARRAY(segments_ptr->segment_time, segments_ptr->segment_max_total_count);
+    SVT_CALLOC_ARRAY(segments_ptr->chain_time, segments_ptr->segment_max_total_count);
 
     SVT_CREATE_MUTEX(segments_ptr->dep_map.update_mutex);
 

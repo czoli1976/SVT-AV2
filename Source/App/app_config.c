@@ -941,7 +941,7 @@ ConfigDescription config_entry_options[] = {
 
     {PRESET_TOKEN,
      "Encoder preset, presets < 0 are for debugging. Higher presets means faster encodes, but with "
-     "a quality tradeoff, default is 5 [-2-5], presets > 5 are mapped to 5"},
+     "a quality tradeoff, default is 5 [-2-5], presets > 5 are mapped to 5. With `" RTC_TOKEN " 1`: [7-13]"},
 
     {SVTAV2_PARAMS, "colon separated list of key=value pairs of parameters with keys based on config file options"},
 
@@ -1122,7 +1122,7 @@ ConfigDescription config_entry_intra_refresh[] = {
     {PRED_STRUCT_TOKEN,
      "Set prediction structure, default is 2 [0: all intra (experimental), 1: low delay (experimental), 2: random "
      "access]"},
-    {RTC_TOKEN, "Real-time mode, not supported yet, default is 0 [0]"},
+    {RTC_TOKEN, "Experimental RTC mode: low delay, single pass, CBR, 8-bit 4:2:0, one view [0-1]"},
     {FORCE_KEY_FRAMES_TOKEN, "Force key frames at the comma separated specifiers. `#f` for frames, `#.#s` for seconds"},
     {STARTUP_MG_SIZE_TOKEN,
      "Specify another mini-gop configuration for the first mini-gop after the key-frame, CRF only, default "
@@ -1134,8 +1134,12 @@ ConfigDescription config_entry_intra_refresh[] = {
     {NULL, NULL}};
 
 ConfigDescription config_entry_specific[] = {
-    {TILE_ROW_TOKEN, "Number of tile rows to use, `TileRow == log2(x)`, default is 0 [0-6]"},
-    {TILE_COL_TOKEN, "Number of tile columns to use, `TileCol == log2(x)`, default is 0 [0-4]"},
+    {TILE_ROW_TOKEN,
+     "Number of tile rows to use, `TileRow == log2(x)`, default is -1 [-1: not set, chosen by the "
+     "encoder with --rtc 1, 0-6]"},
+    {TILE_COL_TOKEN,
+     "Number of tile columns to use, `TileCol == log2(x)`, default is -1 [-1: not set, chosen by the "
+     "encoder with --rtc 1, 0-4]"},
 
     // DLF
     {LOOP_FILTER_ENABLE, "Deblocking loop filter control, default is 1 [0-2]"},

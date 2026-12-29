@@ -64,17 +64,21 @@ set(arch_neutral_files
     MetadataBufferTest.cc
     MultiviewGainTest.cc
     MultiviewTest.cc
+    MvCostTableTest.cc
     unit_test.h
     unit_test_utility.c
     unit_test_utility.h
     FilmGrainExpectedResult.h
+    EarlyDeblockTest.cc
     FilmGrainTest.cc
     FixedOutputBackpressureTest.cc
     GlobalMotionUtilTest.cc
     MultiviewPacketTest.cc
     PicBufferDescPoolTest.cc
     SingleThreadKernelDispatcherTest.cc
+    TileLayoutTest.cc
     TestEnv.c
+    TxCacheHashTest.cc
     acm_random.h
     random.h
     util.h
@@ -83,6 +87,7 @@ set(arch_neutral_files
     ../third_party/aom_dsp/src/entdec.c)
 
 set(multi_arch_files
+    AvmEncKernelTest.cc
     AvmFwdTxfm2dTest.cc
     AvmHbdConvolve8Test.cc
     AvmHbdSadTest.cc
@@ -91,6 +96,7 @@ set(multi_arch_files
     AvmLbdCcsoTest.cc
     AvmLbdConvolveTest.cc
     AvmLbdDrPredTest.cc
+    AvmLbdIbpTest.cc
     AvmLbdIntraPredTest.cc
     AvmLbdMotionSearchTest.cc
     AvmOptflowRefineTest.cc
@@ -99,6 +105,7 @@ set(multi_arch_files
     AvmTxbInitLevelsSignsTest.cc
     BlockErrorTest.cc
     CflPredictTest.cc
+    CompoundAverageTest.cc
     CompoundUtilTest.cc
     Convolve2dSrPerfTest.cc
     Convolve8Test.cc
@@ -121,6 +128,7 @@ set(multi_arch_files
     WedgeUtilTest.cc
     av2_highbd_convolve_test.cc
     cdef_test.cc
+    HighbdLoopFilterTest.cc
     compute_mean_test.cc
     convolve_test.cc
     corner_match_test.cc
@@ -159,6 +167,9 @@ endif()
 
 if(NOT COMPILE_C_ONLY AND HAVE_ARM_PLATFORM)
   set(arm_arch_lib_list $<TARGET_OBJECTS:ASM_NEON>)
+  if(ENABLE_ARM_CRC32)
+    list(APPEND arm_arch_lib_list $<TARGET_OBJECTS:ASM_ARM_CRC32>)
+  endif()
   if(ENABLE_NEON_RDM)
     list(APPEND arm_arch_lib_list $<TARGET_OBJECTS:ASM_NEON_RDM>)
   endif()

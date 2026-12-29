@@ -863,30 +863,24 @@ static uint32_t av2_write_sequence_header_obu(const SequenceHeader* seq_params, 
     return avm_wb_bytes_written(&wb);
 }
 
-/*
- * No TileConfig/AV2EncoderConfig needed: we construct a minimal local
- * config that results in log2_cols = log2_rows = 0 (tiles effectively off).
- *
-  */
-void av2_set_seq_tile_info(SequenceHeader* seq_params, int frame_width, int frame_height) {
+/* The tile layout of the sequence, which all its frames use */
+void av2_set_seq_tile_info(SequenceHeader* seq_params, const SequenceControlSet* scs, int frame_width,
+                           int frame_height) {
     /* mib_size_log2 = 3 corresponds to 8×8 MI units per SB (SB64) */
     const int mib_size_log2 = seq_params->mib_size_log2 ? seq_params->mib_size_log2 : 3;
 
-    TileInfoSyntax*   tile_params = &seq_params->tile_params;
-    CommonTileParams* tiles       = &tile_params->tile_info;
+    TileInfoSyntax* tile_params = &seq_params->tile_params;
 
     /* allow_tile_info_change = 0: decoder always reuses this config */
     tile_params->allow_tile_info_change = 0;
 
-    av2_get_seq_tile_limits(tile_params, frame_height, frame_width, mib_size_log2);
-
-    /* Uniform spacing, 1×1 grid (log2_cols = log2_rows = 0) */
-    tiles->uniform_spacing = 1;
-    tiles->log2_cols       = 0;
-    tiles->log2_rows       = 0;
-
-    av2_calculate_tile_cols(tiles);
-    av2_calculate_tile_rows(tiles);
+    svt_av2_set_uniform_tiles(&tile_params->tile_info,
+                              ALIGN_POWER_OF_TWO(frame_height, 3) >> MI_SIZE_LOG2,
+                              ALIGN_POWER_OF_TWO(frame_width, 3) >> MI_SIZE_LOG2,
+                              mib_size_log2,
+                              mib_size_log2,
+                              scs->static_config.tile_columns,
+                              scs->static_config.tile_rows);
 
     seq_params->seq_tile_info_present_flag = 1;
 }
@@ -907,10 +901,9 @@ SvtErrorType svt_avm_encode_sps(Bitstream* bitstream_ptr, SequenceControlSet* sc
     SequenceHeader seq_params;
     av2_fill_sequence_header_defaults(&seq_params, scs);
 
-    /* Populate seq-level tile config (1×1 uniform grid, tiles effectively off)
-     * and set seq_tile_info_present_flag = 1 so the decoder gets valid tile
+    /* Populate seq-level tile config and set seq_tile_info_present_flag = 1 so the decoder gets valid tile
      * geometry without needing per-frame tile syntax. */
-    av2_set_seq_tile_info(&seq_params, seq_params.max_frame_width, seq_params.max_frame_height);
+    av2_set_seq_tile_info(&seq_params, scs, seq_params.max_frame_width, seq_params.max_frame_height);
 
     const uint32_t obu_payload_size = av2_write_sequence_header_obu(&seq_params, data + obu_header_size);
 
@@ -1221,10 +1214,10 @@ static AVM_INLINE void write_tile_info(AV2_COMMON* const cm, struct avm_write_bi
     if (cm->tiles.rows * cm->tiles.cols > 1 && cm->features.tip_frame_mode != TIP_FRAME_AS_OUTPUT) {
         if (!cm->seq_params.enable_avg_cdf || !cm->seq_params.avg_cdf_type) {
             // tile id used for cdf update
-            avm_wb_write_literal(wb, 0, cm->tiles.log2_cols + cm->tiles.log2_rows);
+            avm_wb_write_literal(wb, cm->tiles.context_update_tile_id, cm->tiles.log2_cols + cm->tiles.log2_rows);
         }
         // Number of bytes in tile size - 1
-        avm_wb_write_literal(wb, 3, 2);
+        avm_wb_write_literal(wb, cm->tiles.tile_size_bytes_minus_1, 2);
     }
 }
 
@@ -2816,7 +2809,7 @@ SvtErrorType svt_avm_write_frame_obu(Bitstream* bitstream_ptr, PictureControlSet
                                              data + curr_data_size,
                                              /*num_tilegroups=*/1,
                                              /*start_tile=*/0,
-                                             /*end_tile=*/0);
+                                             /*end_tile=*/tile_cnt - 1);
 
     if (!show_existing && !tip_output) {
         for (int tile_idx = 0; tile_idx < tile_cnt; tile_idx++) {
@@ -2827,7 +2820,7 @@ SvtErrorType svt_avm_write_frame_obu(Bitstream* bitstream_ptr, PictureControlSet
             uint8_t tile_size_bytes = 0;
 
             if (tile_idx != tile_cnt - 1 && tile_cnt > 1) {
-                tile_size_bytes = pcs->tile_size_bytes_minus_1 + 1;
+                tile_size_bytes = ppcs->av2_cm->tiles.tile_size_bytes_minus_1 + 1;
             }
 
             OutputBitstreamUnit* ec_output_bitstream_ptr =

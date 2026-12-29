@@ -75,10 +75,23 @@ typedef struct TipFirstState {
     int64_t parent_taken_decode_order[MAX_TEMPORAL_LAYERS];
 } TipFirstState;
 
+// 16-bit planes of a picture to deblock
+typedef struct DlfBuffers {
+    uint16_t*          plane[3];
+    size_t             size[3];
+    struct DlfBuffers* next;
+} DlfBuffers;
+
+void svt_aom_dlf_free_buffers(DlfBuffers* bufs);
+
 typedef struct EncodeContext {
     Dctor dctor;
     // Callback Functions
     Callback* app_callback_ptr;
+
+    // Buffers of the deblocking stage that no picture uses. The last one used is taken first: it is in the cache.
+    Handle      dlf_bufs_mutex;
+    DlfBuffers* dlf_bufs;
 
     Handle   total_number_of_recon_frame_mutex;
     uint64_t total_number_of_recon_frames;

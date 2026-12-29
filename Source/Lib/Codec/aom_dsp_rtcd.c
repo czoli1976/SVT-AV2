@@ -242,6 +242,7 @@ void svt_aom_setup_rtcd_internal(SvtCpuFlags flags) {
     SET_AVX2(av2_trellis_loop_diagonal_st8, av2_trellis_loop_diagonal_st8_c, av2_trellis_loop_diagonal_st8_avx2);
     SET_AVX2(av2_calc_block_eob_rate, av2_calc_block_eob_rate_c, av2_calc_block_eob_rate_avx2);
     SET_AVX2(av2_find_best_path, av2_find_best_path_c, av2_find_best_path_avx2);
+    SET_ONLY_C(av2_trellis_search_st8, av2_trellis_search_st8_c);
     SET_SSE41_AVX2(av2_highbd_quantize_fp, av2_highbd_quantize_fp_c, av2_highbd_quantize_fp_sse4_1, av2_highbd_quantize_fp_avx2);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_SSE2(svt_aom_highbd_mse16x16, svt_aom_highbd_mse16x16_c, svt_aom_highbd_mse16x16_sse2);
@@ -698,9 +699,10 @@ void svt_aom_setup_rtcd_internal(SvtCpuFlags flags) {
     SET_NEON(av2_trellis_loop_diagonal_st8, av2_trellis_loop_diagonal_st8_c, av2_trellis_loop_diagonal_st8_neon);
     SET_ONLY_C(av2_calc_block_eob_rate, av2_calc_block_eob_rate_c);
     SET_ONLY_C(av2_find_best_path, av2_find_best_path_c);
+    SET_NEON(av2_trellis_search_st8, av2_trellis_search_st8_c, av2_trellis_search_st8_neon);
     // @Madhu Currently SIMD is supported only for highbd quant_b abd quant_fp functions.
     // SIMD needs to be supported for quant_b and quant_fp functions.
-    SET_ONLY_C(av2_highbd_quantize_fp, av2_highbd_quantize_fp_c);
+    SET_NEON(av2_highbd_quantize_fp, av2_highbd_quantize_fp_c, av2_highbd_quantize_fp_neon);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_NEON(svt_aom_highbd_mse16x16, svt_aom_highbd_mse16x16_c, svt_aom_highbd_mse16x16_neon);
 #endif
@@ -1159,6 +1161,7 @@ void svt_aom_setup_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(av2_trellis_loop_diagonal_st8, av2_trellis_loop_diagonal_st8_c);
     SET_ONLY_C(av2_calc_block_eob_rate, av2_calc_block_eob_rate_c);
     SET_ONLY_C(av2_find_best_path, av2_find_best_path_c);
+    SET_ONLY_C(av2_trellis_search_st8, av2_trellis_search_st8_c);
     SET_ONLY_C(av2_highbd_quantize_fp, av2_highbd_quantize_fp_c);
 #if CONFIG_ENABLE_HIGH_BIT_DEPTH
     SET_ONLY_C(svt_aom_highbd_mse16x16, svt_aom_highbd_mse16x16_c);

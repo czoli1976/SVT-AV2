@@ -213,9 +213,6 @@ void svt_av2_jnt_convolve_2d_neon(const uint8_t* src, int32_t src_stride, uint8_
                                   int32_t h, const SV1_InterpFilterParams* filter_params_x,
                                   const SV1_InterpFilterParams* filter_params_y, const int32_t subpel_x_qn,
                                   const int32_t subpel_y_qn, ConvolveParams* conv_params) {
-    assert(w % 4 == 0);
-    assert(h % 4 == 0);
-
     if (w == 2 || h == 2) {
         svt_av2_jnt_convolve_2d_c(src,
                                   src_stride,
@@ -230,6 +227,9 @@ void svt_av2_jnt_convolve_2d_neon(const uint8_t* src, int32_t src_stride, uint8_
                                   conv_params);
         return;
     }
+
+    assert(w % 4 == 0);
+    assert(h % 4 == 0);
 
     DECLARE_ALIGNED(16, int16_t, im_block[(MAX_SB_SIZE + SUBPEL_TAPS - 1) * MAX_SB_SIZE]);
 
@@ -2329,8 +2329,6 @@ void svt_av2_jnt_convolve_y_neon(const uint8_t* src, int32_t src_stride, uint8_t
                                  int32_t h, const SV1_InterpFilterParams* filter_params_x,
                                  const SV1_InterpFilterParams* filter_params_y, const int32_t subpel_x_qn,
                                  const int32_t subpel_y_qn, ConvolveParams* conv_params) {
-    assert(w % 4 == 0);
-    assert(h % 4 == 0);
     (void)filter_params_x;
     (void)subpel_x_qn;
 
@@ -2348,6 +2346,9 @@ void svt_av2_jnt_convolve_y_neon(const uint8_t* src, int32_t src_stride, uint8_t
                                  conv_params);
         return;
     }
+
+    assert(w % 4 == 0);
+    assert(h % 4 == 0);
 
     // Vertical filter.
     const int16_t* y_filter_ptr = av1_get_interp_filter_subpel_kernel(*filter_params_y, subpel_y_qn & SUBPEL_MASK);
@@ -2382,4 +2383,49 @@ void svt_av2_jnt_convolve_y_neon(const uint8_t* src, int32_t src_stride, uint8_t
             dist_wtd_convolve_y_8tap_neon(src_ptr, src_stride, w, h, y_filter, conv_params);
         }
     }
+}
+
+void svt_av2_average_pred_neon(uint8_t* dst, int dst_stride, const uint8_t* a, int a_stride, const uint8_t* b,
+                               int b_stride, int w, int h) {
+    do {
+        if (w == 4) {
+            uint32_t a4, b4;
+            memcpy(&a4, a, 4);
+            memcpy(&b4, b, 4);
+            const uint8x8_t avg = vrhadd_u8(vreinterpret_u8_u32(vdup_n_u32(a4)), vreinterpret_u8_u32(vdup_n_u32(b4)));
+            store_u8_4x1(dst, avg);
+        } else if (w == 8) {
+            vst1_u8(dst, vrhadd_u8(vld1_u8(a), vld1_u8(b)));
+        } else {
+            for (int x = 0; x < w; x += 16) {
+                vst1q_u8(dst + x, vrhaddq_u8(vld1q_u8(a + x), vld1q_u8(b + x)));
+            }
+        }
+        dst += dst_stride;
+        a += a_stride;
+        b += b_stride;
+    } while (--h);
+}
+
+void svt_av2_average_conv_neon(uint8_t* dst, int dst_stride, const uint16_t* a, const uint16_t* b, int w, int h) {
+    const int       offset_bits  = 8 + 2 * FILTER_BITS - ROUND0_BITS;
+    const int16x8_t round_offset = vdupq_n_s16((1 << (offset_bits - COMPOUND_ROUND1_BITS)) +
+                                               (1 << (offset_bits - COMPOUND_ROUND1_BITS - 1)));
+    do {
+        if (w == 4) {
+            uint8x8_t d;
+            compute_basic_avg_8x1(
+                vcombine_u16(vld1_u16(a), vdup_n_u16(0)), vcombine_u16(vld1_u16(b), vdup_n_u16(0)), round_offset, &d);
+            store_u8_4x1(dst, d);
+        } else {
+            for (int x = 0; x < w; x += 8) {
+                uint8x8_t d;
+                compute_basic_avg_8x1(vld1q_u16(a + x), vld1q_u16(b + x), round_offset, &d);
+                vst1_u8(dst + x, d);
+            }
+        }
+        dst += dst_stride;
+        a += w;
+        b += w;
+    } while (--h);
 }

@@ -873,7 +873,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_reference_cdef_fs = 0;
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 1: // full search, no shortcuts
@@ -883,7 +883,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 2:
@@ -893,7 +893,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 3:
@@ -903,7 +903,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 4:
@@ -913,7 +913,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = true;
-        cdef_ctrls->sec0_only             = false;
+        cdef_ctrls->sec0_only             = 0;
         cdef_ctrls->best_ref_fs           = false;
         break;
     case 5:
@@ -923,7 +923,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = false;
-        cdef_ctrls->sec0_only             = true;
+        cdef_ctrls->sec0_only             = 1;
         cdef_ctrls->best_ref_fs           = true;
         break;
     case 6:
@@ -933,7 +933,7 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 0;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = true;
-        cdef_ctrls->sec0_only             = true;
+        cdef_ctrls->sec0_only             = 1;
         cdef_ctrls->best_ref_fs           = true;
         break;
     case 7: // level 6 + CDEF off when most of the nearest references is skip
@@ -943,7 +943,17 @@ static void set_cdef_search_controls(PictureParentControlSet* pcs, uint8_t cdef_
         cdef_ctrls->use_skip_detector     = 1;
         cdef_ctrls->use_qp_strength       = false;
         cdef_ctrls->ref_strength_cands    = true;
-        cdef_ctrls->sec0_only             = true;
+        cdef_ctrls->sec0_only             = 1;
+        cdef_ctrls->best_ref_fs           = true;
+        break;
+    case 8: // level 5 with fewer strengths, chosen to include secondary filtering
+        cdef_ctrls->enabled               = 1;
+        cdef_ctrls->cdef_pick_method      = CDEF_FAST_SEARCH_LVL3;
+        cdef_ctrls->use_reference_cdef_fs = 0;
+        cdef_ctrls->use_skip_detector     = 0;
+        cdef_ctrls->use_qp_strength       = false;
+        cdef_ctrls->ref_strength_cands    = false;
+        cdef_ctrls->sec0_only             = 2;
         cdef_ctrls->best_ref_fs           = true;
         break;
     default:
@@ -1729,7 +1739,7 @@ uint16_t svt_aom_get_max_can_count(EncMode enc_mode) {
     } else if (enc_mode <= ENC_M9) {
         mem_max_can_count = 190;
     } else {
-        mem_max_can_count = 80;
+        mem_max_can_count = 190;
     }
     return mem_max_can_count;
 }
@@ -1964,7 +1974,7 @@ void svt_aom_sig_deriv_multi_processes_rtc(SequenceControlSet* scs, PictureParen
     if (enc_mode <= ENC_MRS) {
         pcs->enable_hme_level1_flag = 1;
         pcs->enable_hme_level2_flag = 1;
-    } else if ((!flat_rtc && enc_mode <= ENC_M12) || (flat_rtc && enc_mode <= ENC_M11)) {
+    } else if (!flat_rtc || enc_mode <= ENC_M11) {
         pcs->enable_hme_level1_flag = 1;
         pcs->enable_hme_level2_flag = 0;
     } else {
@@ -2038,16 +2048,18 @@ void svt_aom_sig_deriv_multi_processes_rtc(SequenceControlSet* scs, PictureParen
             if (pcs->input_resolution <= INPUT_SIZE_360p_RANGE) {
                 cdef_search_level = 6;
             } else {
-                cdef_search_level = is_islice ? 5 : 8;
+                cdef_search_level = 5;
             }
         } else if (!flat_rtc && enc_mode <= ENC_M9) {
             if (pcs->input_resolution <= INPUT_SIZE_360p_RANGE) {
                 cdef_search_level = 7;
             } else {
-                cdef_search_level = is_islice ? 5 : 8;
+                cdef_search_level = 5;
             }
+        } else if (enc_mode <= ENC_M12) {
+            cdef_search_level = 5;
         } else {
-            cdef_search_level = is_islice ? 5 : 8;
+            cdef_search_level = 8;
         }
     }
 
@@ -6849,7 +6861,19 @@ void svt_aom_sig_deriv_enc_dec_rtc(PictureControlSet* pcs, ModeDecisionContext* 
     svt_aom_set_nic_controls(ctx, pd_pass == PD_PASS_0 ? 11 : pcs->nic_level);
 
     svt_aom_set_txt_controls(ctx, pd_pass == PD_PASS_0 ? 0 : pcs->txt_level, encoder_bit_depth);
-    svt_aom_set_ist_controls(ctx, 0);
+    if (enc_mode >= ENC_M13) {
+        // The few transform blocks tested here almost never repeat: the lookups cost more than they save
+        ctx->txt_ctrls.use_tx_result_cache_qidx_th = 0;
+    }
+    svt_aom_set_ist_controls(ctx, enc_mode <= ENC_M12 ? 0 : 1);
+    if (enc_mode < ENC_M10) {
+        ctx->rtc_intra_skip_dist_th = 0;
+    } else if (enc_mode <= ENC_M12) {
+        ctx->rtc_intra_skip_dist_th = pd_pass == PD_PASS_0 ? 0 : 10;
+    } else {
+        ctx->rtc_intra_skip_dist_th = pd_pass == PD_PASS_0 ? 60 : 30;
+    }
+    ctx->rtc_pd0_split_min_bits = enc_mode <= ENC_M12 ? 120 : 200;
     svt_aom_set_cctx_controls(ctx, pd_pass == PD_PASS_0 ? 0 : pcs->cctx_level);
 
     set_interpolation_search_level_ctrls(ctx, pd_pass == PD_PASS_0 ? 0 : pcs->interpolation_search_level);
@@ -7109,7 +7133,11 @@ Input   : encoder mode and tune
 Output  : EncDec Kernel signal(s)
 ******************************************************/
 static SvtErrorType rtime_alloc_ec_ctx_array(PictureControlSet* pcs, uint16_t all_sb) {
-    SVT_MALLOC_ARRAY(pcs->ec_ctx_array, all_sb);
+    pcs->ec_ctx_array = NULL;
+    // Only the adapted CDFs differ between the SBs (svt_aom_get_sb_ec_ctx())
+    if (pcs->cdf_ctrl.enabled) {
+        SVT_MALLOC_ARRAY(pcs->ec_ctx_array, all_sb);
+    }
     return SVT_ErrorNone;
 }
 
@@ -7374,12 +7402,10 @@ void svt_aom_sig_deriv_mode_decision_config_default(SequenceControlSet* scs, Pic
     set_cdf_controls(pcs, update_cdf_level);
 
     pcs->pri_ref_search = enc_mode <= ENC_M3 ? 1 : 0;
-    //if (pcs->cdf_ctrl.enabled) { xd->tile_ctx is wired to ec_ctx_array unconditionally
     const uint16_t picture_sb_w = ppcs->picture_sb_width;
     const uint16_t picture_sb_h = ppcs->picture_sb_height;
     const uint16_t all_sb       = picture_sb_w * picture_sb_h;
     rtime_alloc_ec_ctx_array(pcs, all_sb);
-    //}
 
     FrameHeader* frm_hdr = &ppcs->frm_hdr;
 
@@ -7741,12 +7767,10 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
     set_cdf_controls(pcs, update_cdf_level);
 
     pcs->pri_ref_search = 0;
-    //if (pcs->cdf_ctrl.enabled) { xd->tile_ctx is wired to ec_ctx_array unconditionally
     const uint16_t picture_sb_w = ppcs->picture_sb_width;
     const uint16_t picture_sb_h = ppcs->picture_sb_height;
     const uint16_t all_sb       = picture_sb_w * picture_sb_h;
     rtime_alloc_ec_ctx_array(pcs, all_sb);
-    //}
 
     FrameHeader* frm_hdr = &ppcs->frm_hdr;
     // Set Warped Motion level and enabled flag
@@ -7796,8 +7820,10 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
     // Set the level for the txt search
     if (enc_mode <= ENC_M0) {
         pcs->txt_level = 1;
-    } else {
+    } else if (enc_mode <= ENC_M12) {
         pcs->txt_level = 3;
+    } else {
+        pcs->txt_level = 6;
     }
 
     pcs->cctx_level = svt_aom_get_cctx_level_rtc(enc_mode);
@@ -7824,11 +7850,9 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
     }
 
     // Set RDOQ level
-    if ((!flat_rtc && enc_mode <= ENC_M8) || (flat_rtc && enc_mode <= ENC_M9)) {
-        pcs->rdoq_level = 1;
-    } else {
-        pcs->rdoq_level = is_islice ? 1 : 0;
-    }
+    // TCQ is signaled for the whole sequence and only runs with RDOQ: the decoder would dequantize a picture without RDOQ
+    // with TCQ
+    pcs->rdoq_level = 1;
 
     // Set TCQ level
     if (enc_mode <= ENC_M0) {
@@ -7952,12 +7976,19 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
 
         if (pcs->scs->static_config.enable_dlf_flag == 2) {
             // trade off more accurate deblocking for longer encode time
-            // use dlf_mode as if were being set for 3 presets lower
-            dlf_enc_mode = AOMMAX(ENC_MR, enc_mode - 3);
+            // use dlf_mode as if were being set for 3 presets lower (M13 has the levels of M12 here)
+            dlf_enc_mode = AOMMAX(ENC_MR, AOMMIN(enc_mode, ENC_M12) - 3);
         }
 
         // legacy levels: any non-zero = full search
         dlf_level = get_dlf_level_rtc(pcs, dlf_enc_mode, is_not_last_layer, (pcs->temporal_layer_index == 0)) ? 1 : 0;
+        // deblocking strength from q, without a search
+        if (!dlf_level && dlf_enc_mode >= ENC_M13) {
+            dlf_level = 4;
+        }
+#if SHUT_DLF
+        dlf_level = 0;
+#endif
     }
     svt_aom_set_dlf_controls(pcs->ppcs, dlf_level);
 }
@@ -7977,12 +8008,10 @@ void svt_aom_sig_deriv_mode_decision_config_allintra(SequenceControlSet* scs, Pi
     set_cdf_controls(pcs, update_cdf_level);
 
     pcs->pri_ref_search = 0;
-    //if (pcs->cdf_ctrl.enabled) { xd->tile_ctx is wired to ec_ctx_array unconditionally
     const uint16_t picture_sb_w = ppcs->picture_sb_width;
     const uint16_t picture_sb_h = ppcs->picture_sb_height;
     const uint16_t all_sb       = picture_sb_w * picture_sb_h;
     rtime_alloc_ec_ctx_array(pcs, all_sb);
-    //}
 
     pcs->wm_level = 0;
 
