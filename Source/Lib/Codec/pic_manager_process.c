@@ -373,6 +373,10 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
     ppcs->tile_group_cols = tile_group_cols;
     ppcs->tile_group_rows = tile_group_rows;
 
+    ppcs->child_pcs->dlf_rows_done  = 0;
+    ppcs->child_pcs->dlf_early_busy = false;
+    memset(ppcs->child_pcs->dlf_sbs_coded, 0, sizeof(ppcs->child_pcs->dlf_sbs_coded));
+
     uint8_t tile_group_col_start_tile_idx[1024];
     uint8_t tile_group_row_start_tile_idx[1024];
 

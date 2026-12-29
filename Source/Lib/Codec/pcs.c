@@ -121,6 +121,7 @@ static void picture_control_set_dctor(Ptr p) {
     uint8_t            depth;
     av2_hash_table_destroy(&obj->intrabc_hash_info.intrabc_hash_table);
     svt_aom_ccso_free_pcs_buffers(obj);
+    svt_aom_dlf_free_buffers(obj->dlf_bufs);
     SVT_FREE(obj->tpl_mvs);
     SVT_FREE(obj->tpl_mvs_rows);
     for (int plane = 0; plane < MAX_MB_PLANE; ++plane) {

@@ -1121,12 +1121,25 @@ void av2_loop_filter_vert_sb_row(YV12_BUFFER_CONFIG* frame, AV2_COMMON* cm, MACR
 }
 
 void av2_loop_filter_horz_sb_col(YV12_BUFFER_CONFIG* frame, AV2_COMMON* cm, MACROBLOCKD* xd, int num_planes,
-                                 int mi_col) {
+                                 int mi_row_start, int mi_col) {
     for (int plane = 0; plane < num_planes; plane++) {
         if (!plane_filtered(&cm->lf, plane)) {
             continue;
         }
-        for (int mi_row = 0; mi_row < cm->mi_params.mi_rows; mi_row += cm->mib_size) {
+        for (int mi_row = mi_row_start; mi_row < cm->mi_params.mi_rows; mi_row += cm->mib_size) {
+            av2_setup_dst_planes(xd->plane, frame, mi_row, mi_col, plane, plane + 1, NULL);
+            av2_filter_block_plane_horz(cm, xd, plane, &xd->plane[plane], mi_row, mi_col, 0, BLOCK_INVALID);
+        }
+    }
+}
+
+void av2_loop_filter_horz_sb_row(YV12_BUFFER_CONFIG* frame, AV2_COMMON* cm, MACROBLOCKD* xd, int num_planes,
+                                 int mi_row) {
+    for (int plane = 0; plane < num_planes; plane++) {
+        if (!plane_filtered(&cm->lf, plane)) {
+            continue;
+        }
+        for (int mi_col = 0; mi_col < cm->mi_params.mi_cols; mi_col += cm->mib_size) {
             av2_setup_dst_planes(xd->plane, frame, mi_row, mi_col, plane, plane + 1, NULL);
             av2_filter_block_plane_horz(cm, xd, plane, &xd->plane[plane], mi_row, mi_col, 0, BLOCK_INVALID);
         }

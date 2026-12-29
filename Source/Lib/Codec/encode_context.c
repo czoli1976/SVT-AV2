@@ -56,8 +56,22 @@ static void destroy_stats_buffer(STATS_BUFFER_CTX* stats_buf_context, FIRSTPASS_
     SVT_DESTROY_MUTEX(stats_buf_context->stats_in_write_mutex);
 }
 
+// Free a list of buffers
+void svt_aom_dlf_free_buffers(DlfBuffers* bufs) {
+    while (bufs) {
+        DlfBuffers* next = bufs->next;
+        for (int pli = 0; pli < 3; pli++) {
+            SVT_FREE(bufs->plane[pli]);
+        }
+        SVT_FREE(bufs);
+        bufs = next;
+    }
+}
+
 static void encode_context_dctor(Ptr p) {
     EncodeContext* obj = (EncodeContext*)p;
+    svt_aom_dlf_free_buffers(obj->dlf_bufs);
+    SVT_DESTROY_MUTEX(obj->dlf_bufs_mutex);
     SVT_DESTROY_MUTEX(obj->total_number_of_recon_frame_mutex);
     SVT_DESTROY_MUTEX(obj->total_number_of_shown_frames_mutex);
     SVT_DESTROY_MUTEX(obj->sc_buffer_mutex);
@@ -100,6 +114,7 @@ SvtErrorType svt_aom_encode_context_ctor(EncodeContext* enc_ctx, Ptr object_init
     (void)object_init_data_ptr;
     CHECK_REPORT_ERROR(1, enc_ctx->app_callback_ptr, SVT_ENC_EC_ERROR29);
 
+    SVT_CREATE_MUTEX(enc_ctx->dlf_bufs_mutex);
     SVT_CREATE_MUTEX(enc_ctx->total_number_of_recon_frame_mutex);
     SVT_CREATE_MUTEX(enc_ctx->frame_updated_mutex);
     SVT_CREATE_MUTEX(enc_ctx->tip_first_mutex);

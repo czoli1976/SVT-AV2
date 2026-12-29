@@ -28,14 +28,8 @@ static void dlf_context_dctor(Ptr p) {
     ThreadContext* thread_ctx = (ThreadContext*)p;
     DlfContext*    obj        = (DlfContext*)thread_ctx->priv;
     svt_aom_dlf_xd_free(obj->dlf_xd);
-    svt_aom_dlf_free_buffers(&obj->dlf_bufs);
     SVT_DESTROY_SEMAPHORE(obj->task_done);
     SVT_FREE_ARRAY(obj);
-}
-
-// One thread for each 640x360 samples: the passes of a smaller picture are too short to wake up other threads
-static uint32_t dlf_max_threads(const PictureControlSet* pcs) {
-    return MAX(1, (uint32_t)pcs->ppcs->aligned_width * pcs->ppcs->aligned_height / (640 * 360));
 }
 
 // Filter one pass of the picture together with the CDEF threads, that have nothing to do for it before
@@ -43,8 +37,8 @@ static SvtErrorType run_dlf_pass(PictureControlSet* pcs, void* run_ctx) {
     DlfContext*               ctx      = (DlfContext*)run_ctx;
     const SequenceControlSet* scs      = pcs->scs;
     const uint32_t            segments = scs->cdef_segment_column_count * scs->cdef_segment_row_count;
-    const uint32_t            threads  = MIN(MIN((uint32_t)svt_av2_dlf_sb_units(pcs), dlf_max_threads(pcs)),
-                                  MIN(scs->cdef_process_init_count, segments));
+    const uint32_t            threads  = MIN(MIN((uint32_t)svt_av2_dlf_sb_units(pcs), svt_av2_dlf_max_threads(pcs)),
+                                 MIN(scs->cdef_process_init_count, segments));
     SvtErrorType   err     = SVT_ErrorNone;
     uint32_t       posted  = 0;
     pcs->dlf_task_done     = ctx->task_done;
@@ -150,11 +144,15 @@ SvtErrorType svt_aom_dlf_kernel_iter(void* context) {
     if (dlf_enable_flag) {
         // Build the per-picture 16-bit DLF shadows once here (single-threaded), used by the
         // search + apply below, then released.
-        svt_aom_dlf_build_shadows(scs, pcs, &context_ptr->dlf_bufs);
+        const SvtErrorType buffer_error = svt_aom_dlf_build_shadows(scs, pcs);
+        if (buffer_error != SVT_ErrorNone) {
+            svt_release_object(enc_dec_results_wrapper);
+            return buffer_error;
+        }
         svt_av2_dlf_search(pcs, context_ptr->dlf_xd);
         context_ptr->pcs_wrapper = enc_dec_results->pcs_wrapper;
         const bool threaded      = scs->static_config.rtc && pcs->enc_mode >= ENC_M13 && scs->lp > 1 &&
-            scs->cdef_process_init_count > 1 && dlf_max_threads(pcs) > 1;
+            scs->cdef_process_init_count > 1 && svt_av2_dlf_max_threads(pcs) > 1;
         const SvtErrorType filter_error = svt_av2_dlf_frame(
             scs, pcs, context_ptr->dlf_xd, threaded ? run_dlf_pass : NULL, context_ptr);
         svt_aom_dlf_free_shadows(pcs);

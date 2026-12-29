@@ -144,6 +144,9 @@ typedef struct CdefDirData {
     int32_t var[CDEF_NBLOCKS][CDEF_NBLOCKS];
 } CdefDirData;
 
+#define DLF_EARLY_MAX_SB_ROWS 256
+#define DLF_EARLY_MAX_TILE_COLS 64
+
 typedef struct PictureControlSet {
     /*!< Pointer to the dtor of the struct*/
     Dctor                      dctor;
@@ -419,6 +422,14 @@ typedef struct PictureControlSet {
     bool mimic_only_tx_4x4;
     // Deblock-aware NONE cost in the partition search (avm enable_deblock_for_partition_search)
     uint8_t md_dlk_rd;
+
+    // Early deblocking (preset 13 in real time): a thread that has no block to code filters superblock rows that are
+    // coded, from top to bottom. Under enc_dec_sched_mutex.
+    struct DlfBuffers* dlf_bufs; // the 16-bit planes, from the first filtered row to the end of the stage
+    uint16_t           dlf_sbs_coded[DLF_EARLY_MAX_SB_ROWS]; // coded superblocks of each row
+    int                dlf_rows_done; // rows that are filtered
+    bool               dlf_early_busy; // a thread filters a row
+    int dlf_tile_qindex[DLF_EARLY_MAX_TILE_COLS]; // of the last superblock of each tile column that has residual
 } PictureControlSet;
 
 // CDFs of the SB for the rate estimation: those of the picture, shared by the SBs, if they are not adapted
