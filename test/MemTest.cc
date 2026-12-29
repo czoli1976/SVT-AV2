@@ -10,6 +10,7 @@
  * https://www.aomedia.org/license/patent-license.
  */
 #include <stdlib.h>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "aom_dsp_rtcd.h"
@@ -239,5 +240,86 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::ValuesIn(MemCopyTestParams),
                        ::testing::Values(svt_av2_copy_wxh_16bit_c),
                        ::testing::Values(svt_av2_copy_wxh_16bit_neon)));
+#endif  // ARCH_AARCH64
+
+using DeinterleaveUvFunc = void (*)(const uint8_t* src_uv, uint32_t src_stride,
+                                    uint8_t* dst_u, uint32_t dst_u_stride,
+                                    uint8_t* dst_v, uint32_t dst_v_stride,
+                                    uint32_t height, uint32_t width);
+
+struct DeinterleaveUvParams {
+    uint32_t width;
+    uint32_t height;
+    uint32_t src_stride;
+    uint32_t dst_u_stride;
+    uint32_t dst_v_stride;
+};
+
+static const DeinterleaveUvParams kDeinterleaveUvParams[] = {
+    {1, 1, 2, 1, 1},
+    {2, 3, 8, 4, 8},
+    {7, 5, 16, 8, 12},
+    {8, 4, 16, 8, 8},
+    {9, 7, 32, 16, 15},
+    {15, 6, 32, 16, 20},
+    {16, 8, 32, 16, 16},
+    {17, 9, 48, 24, 32},
+    {31, 4, 64, 32, 40},
+    {32, 8, 64, 32, 32},
+    {33, 7, 80, 48, 40},
+    {63, 5, 144, 64, 80},
+    {64, 16, 128, 64, 64},
+    {180, 32, 384, 192, 208},
+    {320, 18, 640, 320, 352},
+};
+
+class DeinterleaveUvTest
+    : public ::testing::TestWithParam<
+          std::tuple<DeinterleaveUvParams, DeinterleaveUvFunc>> {};
+
+TEST_P(DeinterleaveUvTest, MatchC) {
+    const auto params = std::get<0>(GetParam());
+    const auto func = std::get<1>(GetParam());
+    const uint32_t guard = 32;
+    const size_t src_size =
+        static_cast<size_t>(params.height) * params.src_stride + guard;
+    const size_t dst_u_size =
+        static_cast<size_t>(params.height) * params.dst_u_stride + guard;
+    const size_t dst_v_size =
+        static_cast<size_t>(params.height) * params.dst_v_stride + guard;
+
+    std::vector<uint8_t> src(src_size);
+    SVTRandom rnd(0, 255);
+    for (auto& b : src)
+        b = static_cast<uint8_t>(rnd.random());
+
+    std::vector<uint8_t> u_c(dst_u_size, 0xA5), v_c(dst_v_size, 0x5A);
+    std::vector<uint8_t> u_o(dst_u_size, 0xA5), v_o(dst_v_size, 0x5A);
+
+    svt_av2_deinterleave_uv_8bit_c(src.data(), params.src_stride, u_c.data(),
+                                   params.dst_u_stride, v_c.data(),
+                                   params.dst_v_stride, params.height,
+                                   params.width);
+    func(src.data(), params.src_stride, u_o.data(), params.dst_u_stride,
+         v_o.data(), params.dst_v_stride, params.height, params.width);
+
+    EXPECT_EQ(u_c, u_o);
+    EXPECT_EQ(v_c, v_o);
+}
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(DeinterleaveUvTest);
+
+#if ARCH_X86_64
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, DeinterleaveUvTest,
+    ::testing::Combine(::testing::ValuesIn(kDeinterleaveUvParams),
+                       ::testing::Values(svt_av2_deinterleave_uv_8bit_avx2)));
+#endif  // ARCH_X86_64
+
+#if ARCH_AARCH64
+INSTANTIATE_TEST_SUITE_P(
+    NEON, DeinterleaveUvTest,
+    ::testing::Combine(::testing::ValuesIn(kDeinterleaveUvParams),
+                       ::testing::Values(svt_av2_deinterleave_uv_8bit_neon)));
 #endif  // ARCH_AARCH64
 }  // namespace

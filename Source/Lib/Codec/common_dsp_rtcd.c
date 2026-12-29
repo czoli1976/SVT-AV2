@@ -1344,6 +1344,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_SSE2(svt_log2f, svt_aom_log2f_32, Log2f_ASM);
     SET_ONLY_C(svt_av2_copy_wxh_8bit, svt_av2_copy_wxh_8bit_c);
     SET_ONLY_C(svt_av2_copy_wxh_16bit, svt_av2_copy_wxh_16bit_c);
+    SET_AVX2(svt_av2_deinterleave_uv_8bit, svt_av2_deinterleave_uv_8bit_c, svt_av2_deinterleave_uv_8bit_avx2);
     SET_SSE2(svt_memcpy, svt_memcpy_c, svt_memcpy_intrin_sse);
     SET_ONLY_C(svt_memset, svt_memset_c);
     SET_AVX2(svt_aom_hadamard_32x32, svt_aom_hadamard_32x32_c, svt_aom_hadamard_32x32_avx2);
@@ -1834,6 +1835,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(svt_log2f, svt_aom_log2f_32);
     SET_NEON(svt_av2_copy_wxh_8bit, svt_av2_copy_wxh_8bit_c, svt_av2_copy_wxh_8bit_neon);
     SET_NEON(svt_av2_copy_wxh_16bit, svt_av2_copy_wxh_16bit_c, svt_av2_copy_wxh_16bit_neon);
+    SET_NEON(svt_av2_deinterleave_uv_8bit, svt_av2_deinterleave_uv_8bit_c, svt_av2_deinterleave_uv_8bit_neon);
     SET_NEON(svt_memcpy, svt_memcpy_c, svt_memcpy_neon);
     SET_NEON(svt_memset, svt_memset_c, svt_memset_neon);
     SET_NEON(svt_aom_hadamard_32x32, svt_aom_hadamard_32x32_c, svt_aom_hadamard_32x32_neon);
@@ -3179,6 +3181,7 @@ void svt_aom_setup_common_rtcd_internal(SvtCpuFlags flags) {
     SET_ONLY_C(svt_log2f, svt_aom_log2f_32);
     SET_ONLY_C(svt_av2_copy_wxh_8bit, svt_av2_copy_wxh_8bit_c);
     SET_ONLY_C(svt_av2_copy_wxh_16bit, svt_av2_copy_wxh_16bit_c);
+    SET_ONLY_C(svt_av2_deinterleave_uv_8bit, svt_av2_deinterleave_uv_8bit_c);
     SET_ONLY_C(svt_memcpy, svt_memcpy_c);
     SET_ONLY_C(svt_memset, svt_memset_c);
     SET_ONLY_C(svt_aom_hadamard_32x32, svt_aom_hadamard_32x32_c);

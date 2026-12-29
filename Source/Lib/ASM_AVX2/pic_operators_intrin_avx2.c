@@ -11,6 +11,7 @@
 
 #include "definitions.h"
 #include <immintrin.h>
+#include "common_dsp_rtcd.h"
 #include "pic_operators_inline_avx2.h"
 #include "synonyms_avx2.h"
 
@@ -1694,5 +1695,42 @@ void svt_aom_hadamard_32x32_avx2(const int16_t* src_diff, ptrdiff_t src_stride, 
 
         coeff += 16;
         t_coeff += 16;
+    }
+}
+
+void svt_av2_deinterleave_uv_8bit_avx2(const uint8_t* src_uv, uint32_t src_stride, uint8_t* dst_u,
+                                       uint32_t dst_u_stride, uint8_t* dst_v, uint32_t dst_v_stride, uint32_t height,
+                                       uint32_t width) {
+    const __m256i shuf256 = _mm256_setr_epi8(
+        0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
+        0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
+    const __m128i shuf128 = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
+
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* src = src_uv + (size_t)y * src_stride;
+        uint8_t*       u   = dst_u + (size_t)y * dst_u_stride;
+        uint8_t*       v   = dst_v + (size_t)y * dst_v_stride;
+        uint32_t       x   = 0;
+
+        for (; x + 32 <= width; x += 32) {
+            const __m256i v0   = _mm256_loadu_si256((const __m256i*)(src + (size_t)x * 2));
+            const __m256i v1   = _mm256_loadu_si256((const __m256i*)(src + (size_t)x * 2 + 32));
+            const __m256i s0   = _mm256_shuffle_epi8(v0, shuf256);
+            const __m256i s1   = _mm256_shuffle_epi8(v1, shuf256);
+            const __m256i u_in = _mm256_unpacklo_epi64(s0, s1);
+            const __m256i v_in = _mm256_unpackhi_epi64(s0, s1);
+            _mm256_storeu_si256((__m256i*)(u + x), _mm256_permute4x64_epi64(u_in, 0xD8));
+            _mm256_storeu_si256((__m256i*)(v + x), _mm256_permute4x64_epi64(v_in, 0xD8));
+        }
+        for (; x + 8 <= width; x += 8) {
+            const __m128i in = _mm_loadu_si128((const __m128i*)(src + (size_t)x * 2));
+            const __m128i s  = _mm_shuffle_epi8(in, shuf128);
+            _mm_storel_epi64((__m128i*)(u + x), s);
+            _mm_storel_epi64((__m128i*)(v + x), _mm_srli_si128(s, 8));
+        }
+        for (; x < width; ++x) {
+            u[x] = src[x * 2];
+            v[x] = src[x * 2 + 1];
+        }
     }
 }
