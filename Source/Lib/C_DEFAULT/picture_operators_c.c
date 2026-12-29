@@ -244,3 +244,16 @@ void svt_av2_copy_wxh_16bit_c(uint16_t* src, uint32_t src_stride, uint16_t* dst,
         svt_memcpy_c(dst + j * dst_stride, src + j * src_stride, width * 2);
     }
 }
+
+void svt_av2_deinterleave_uv_8bit_c(const uint8_t* src_uv, uint32_t src_stride, uint8_t* dst_u, uint32_t dst_u_stride,
+                                    uint8_t* dst_v, uint32_t dst_v_stride, uint32_t height, uint32_t width) {
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* src = src_uv + (size_t)y * src_stride;
+        uint8_t*       u   = dst_u + (size_t)y * dst_u_stride;
+        uint8_t*       v   = dst_v + (size_t)y * dst_v_stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            u[x] = src[x * 2];
+            v[x] = src[x * 2 + 1];
+        }
+    }
+}

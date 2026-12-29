@@ -147,13 +147,15 @@ typedef enum SvtAv2SeqProfile {
     SVT_PROFILE_CONFIGURABLE    = 31 // any chroma format
 } SvtAv2SeqProfile;
 
-// For 8-bit and 10-bit packed inputs and outputs, the luma, cb, and cr fields should be used
-//   for the three input picture planes.  However, for 10-bit unpacked planes the
-//   lumaExt, cbExt, and crExt fields should be used hold the extra 2-bits of
-//   precision while the luma, cb, and cr fields hold the 8-bit data.
+// For planar inputs (SVT_INPUT_LAYOUT_PLANAR), luma, cb, and cr point to the three
+// picture planes with strides y_stride, cb_stride, and cr_stride (in samples for 10-bit
+// packed inputs, bytes for 8-bit).
+// For NV12 inputs (SVT_INPUT_LAYOUT_NV12, 8-bit 4:2:0 only), luma points to the Y plane
+// (y_stride bytes/row), cb points to the interleaved UV plane (U0, V0, U1, V1, ...,
+// cb_stride bytes/row, at least 2 * chroma_width), and cr / cr_stride are unused.
 typedef struct SvtIOFormat //former EbSvtEncInput
 {
-    // Hosts 8 bit or 16 bit input YUV420p / YUV420p10le
+    // Hosts 8 bit or 16 bit input YUV420p / YUV420p10le, or 8-bit NV12 (luma + interleaved cb)
     uint8_t* luma;
     uint8_t* cb;
     uint8_t* cr;

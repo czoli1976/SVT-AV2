@@ -472,6 +472,20 @@ SvtErrorType svt_av2_verify_settings(SequenceControlSet* scs) {
         return_error = SVT_ErrorBadParameter;
     }
 
+    if (config->input_layout != SVT_INPUT_LAYOUT_PLANAR && config->input_layout != SVT_INPUT_LAYOUT_NV12) {
+        SVT_ERROR("Invalid input_layout. Must be SVT_INPUT_LAYOUT_PLANAR (0) or SVT_INPUT_LAYOUT_NV12 (1)\n");
+        return_error = SVT_ErrorBadParameter;
+    } else if (config->input_layout == SVT_INPUT_LAYOUT_NV12) {
+        if (config->encoder_color_format != SVT_YUV420) {
+            SVT_ERROR("NV12 input layout is only supported with 4:2:0 color format\n");
+            return_error = SVT_ErrorBadParameter;
+        }
+        if (config->encoder_bit_depth != SVT_EIGHT_BIT) {
+            SVT_ERROR("NV12 input layout is only supported with 8-bit encoding\n");
+            return_error = SVT_ErrorBadParameter;
+        }
+    }
+
     // Chroma formats allowed by each profile (AV2 Table A.1); every profile allows 8-bit and 10-bit
     if (config->encoder_color_format == SVT_YUV422 && config->profile != SVT_PROFILE_MAIN_422_10_IP1 &&
         config->profile != SVT_PROFILE_CONFIGURABLE) {
@@ -1101,6 +1115,7 @@ SvtErrorType svt_av2_set_default_params(SvtAv2EncConfiguration* config_ptr) {
     config_ptr->enable_dg                    = 1;
     config_ptr->fast_decode                  = 0;
     config_ptr->encoder_color_format         = SVT_YUV420;
+    config_ptr->input_layout                 = SVT_INPUT_LAYOUT_PLANAR;
     config_ptr->rtc                          = 0;
     // Rate control options
     // Set the default value toward more flexible rate allocation
@@ -1262,13 +1277,14 @@ void svt_av2_print_lib_params(SequenceControlSet* scs) {
             config->frame_rate_denominator);
         SVT_INFO(
             "SVT [config]: bit-depth / color format \t\t\t\t\t: %d / "
-            "%s\n",
+            "%s%s\n",
             config->encoder_bit_depth,
             config->encoder_color_format == SVT_YUV400       ? "YUV400"
                 : config->encoder_color_format == SVT_YUV420 ? "YUV420"
                 : config->encoder_color_format == SVT_YUV422 ? "YUV422"
                 : config->encoder_color_format == SVT_YUV444 ? "YUV444"
-                                                             : "Unknown color format");
+                                                             : "Unknown color format",
+            config->input_layout == SVT_INPUT_LAYOUT_NV12 ? " (NV12)" : "");
 
         SVT_INFO("SVT [config]: preset / tune / pred struct \t\t\t\t\t: %d / %s / %s\n",
                  config->enc_mode,
@@ -2307,6 +2323,18 @@ SVT_API SvtErrorType svt_av2_enc_parse_parameter(SvtAv2EncConfiguration* config_
         return str_to_color_fmt(value, &config_struct->encoder_color_format) == SVT_ErrorBadParameter
             ? str_to_uint(value, (uint32_t*)&config_struct->encoder_color_format, NULL)
             : SVT_ErrorNone;
+    }
+
+    if (!strcmp(name, "input-layout")) {
+        if (!strcmp(value, "planar") || !strcmp(value, "0")) {
+            config_struct->input_layout = SVT_INPUT_LAYOUT_PLANAR;
+            return SVT_ErrorNone;
+        }
+        if (!strcmp(value, "nv12") || !strcmp(value, "1")) {
+            config_struct->input_layout = SVT_INPUT_LAYOUT_NV12;
+            return SVT_ErrorNone;
+        }
+        return SVT_ErrorBadParameter;
     }
 
     if (!strcmp(name, "irefresh-type")) {

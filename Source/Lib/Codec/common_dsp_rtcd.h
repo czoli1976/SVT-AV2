@@ -48,6 +48,8 @@ void svt_av2_copy_wxh_8bit_c(uint8_t *src, uint32_t src_stride, uint8_t *dst, ui
 RTCD_EXTERN void(*svt_av2_copy_wxh_8bit)(uint8_t *src, uint32_t src_stride, uint8_t *dst, uint32_t dst_stride, uint32_t height, uint32_t width);
 void svt_av2_copy_wxh_16bit_c(uint16_t *src, uint32_t src_stride, uint16_t *dst, uint32_t dst_stride, uint32_t height, uint32_t width);
 RTCD_EXTERN void(*svt_av2_copy_wxh_16bit)(uint16_t *src, uint32_t src_stride, uint16_t *dst, uint32_t dst_stride, uint32_t height, uint32_t width);
+void svt_av2_deinterleave_uv_8bit_c(const uint8_t *src_uv, uint32_t src_stride, uint8_t *dst_u, uint32_t dst_u_stride, uint8_t *dst_v, uint32_t dst_v_stride, uint32_t height, uint32_t width);
+RTCD_EXTERN void(*svt_av2_deinterleave_uv_8bit)(const uint8_t *src_uv, uint32_t src_stride, uint8_t *dst_u, uint32_t dst_u_stride, uint8_t *dst_v, uint32_t dst_v_stride, uint32_t height, uint32_t width);
 
 // CDEF direction search / filtering, ported from AVM.
 int av2_cdef_find_dir_c(const uint16_t *img, int stride, int32_t *var, int coeff_shift);
@@ -2095,6 +2097,7 @@ uint64_t avm_mse_wxh_16bit_highbd_neon(uint16_t *dst, int dstride, uint16_t *src
 uint64_t avm_mse_wxh_16bit_highbd_sve(uint16_t *dst, int dstride, uint16_t *src, int sstride, int w, int h);
 void svt_av2_copy_wxh_8bit_neon(uint8_t *src, uint32_t src_stride, uint8_t *dst, uint32_t dst_stride, uint32_t height, uint32_t width);
 void svt_av2_copy_wxh_16bit_neon(uint16_t *src, uint32_t src_stride, uint16_t *dst, uint32_t dst_stride, uint32_t height, uint32_t width);
+void svt_av2_deinterleave_uv_8bit_neon(const uint8_t *src_uv, uint32_t src_stride, uint8_t *dst_u, uint32_t dst_u_stride, uint8_t *dst_v, uint32_t dst_v_stride, uint32_t height, uint32_t width);
 void svt_memcpy_neon(void *dst_ptr, void const *src_ptr, size_t size);
 void svt_memset_neon(void *dst_ptr, int c, size_t size);
 
@@ -3029,6 +3032,7 @@ void svt_av2_warp_affine_avx2(const int32_t *mat, const uint8_t *ref, int width,
 uint32_t Log2f_ASM(uint32_t x);
 
 extern void svt_memcpy_intrin_sse (void  *dst_ptr, void  const *src_ptr, size_t size);
+void svt_av2_deinterleave_uv_8bit_avx2(const uint8_t *src_uv, uint32_t src_stride, uint8_t *dst_u, uint32_t dst_u_stride, uint8_t *dst_v, uint32_t dst_v_stride, uint32_t height, uint32_t width);
 
 void svt_aom_hadamard_4x4_sse2(const int16_t *src_diff, ptrdiff_t src_stride, int32_t *coeff);
 #endif

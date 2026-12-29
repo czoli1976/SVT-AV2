@@ -21,6 +21,7 @@ include_directories(${PROJECT_SOURCE_DIR}/test/
 
 set(all_files
     MultiEncoderTest.cc
+    Nv12InputApiTest.cc
     RtcApiTest.cc
     SvtAv2EncApiTest.cc
     SvtAv2EncApiTest.h

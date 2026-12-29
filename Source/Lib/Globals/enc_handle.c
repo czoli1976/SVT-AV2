@@ -4323,6 +4323,7 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     // Misc
     scs->static_config.encoder_bit_depth    = config_struct->encoder_bit_depth;
     scs->static_config.encoder_color_format = config_struct->encoder_color_format;
+    scs->static_config.input_layout         = config_struct->input_layout;
 
     scs->chroma_format_idc = (uint32_t)(scs->static_config.encoder_color_format);
     scs->encoder_bit_depth = (uint32_t)(scs->static_config.encoder_bit_depth);
@@ -4800,6 +4801,31 @@ static void downsample_2d_c_skipall(uint8_t* input_samples, // input parameter, 
     return;
 }
 
+static void downsample_2d_nv12_uv_c_skipall(const uint8_t* input_uv, uint32_t input_stride, uint32_t input_area_width,
+                                            uint32_t input_area_height, uint8_t* decim_u, uint32_t decim_u_stride,
+                                            uint8_t* decim_v, uint32_t decim_v_stride, uint32_t decim_step) {
+    const uint32_t input_stripe_stride = input_stride * decim_step;
+    const uint32_t half_decim_step     = decim_step >> 1;
+
+    for (input_uv += (size_t)half_decim_step * input_stride; half_decim_step < input_area_height;) {
+        for (uint32_t vertical_index = half_decim_step; vertical_index < input_area_height;
+             vertical_index += decim_step) {
+            const uint8_t* prev_input_line = input_uv - input_stride;
+            for (uint32_t horizontal_index = half_decim_step, decim_horizontal_index = 0;
+                 horizontal_index < input_area_width;
+                 horizontal_index += decim_step, ++decim_horizontal_index) {
+                const size_t pair_idx           = (size_t)(horizontal_index - 1) * 2;
+                decim_u[decim_horizontal_index] = prev_input_line[pair_idx];
+                decim_v[decim_horizontal_index] = prev_input_line[pair_idx + 1];
+            }
+            input_uv += input_stripe_stride;
+            decim_u += decim_u_stride;
+            decim_v += decim_v_stride;
+        }
+        break;
+    }
+}
+
 /***********************************************
  Down sample and Copy the input buffer
 from the sample application to the library buffers
@@ -4830,20 +4856,32 @@ static SvtErrorType downsample_copy_frame_buffer(SequenceControlSet* scs, uint8_
                                 2);
 
         if (pass != ENCODE_FIRST_PASS) {
-            downsample_2d_c_skipall(input_ptr->cb,
-                                    input_ptr->cb_stride,
-                                    chroma_width << 1,
-                                    chroma_height << 1,
-                                    input_pic->u_buffer,
-                                    input_pic->u_stride,
-                                    2);
-            downsample_2d_c_skipall(input_ptr->cr,
-                                    input_ptr->cr_stride,
-                                    chroma_width << 1,
-                                    chroma_height << 1,
-                                    input_pic->v_buffer,
-                                    input_pic->v_stride,
-                                    2);
+            if (scs->static_config.input_layout == SVT_INPUT_LAYOUT_NV12) {
+                downsample_2d_nv12_uv_c_skipall(input_ptr->cb,
+                                                input_ptr->cb_stride,
+                                                chroma_width << 1,
+                                                chroma_height << 1,
+                                                input_pic->u_buffer,
+                                                input_pic->u_stride,
+                                                input_pic->v_buffer,
+                                                input_pic->v_stride,
+                                                2);
+            } else {
+                downsample_2d_c_skipall(input_ptr->cb,
+                                        input_ptr->cb_stride,
+                                        chroma_width << 1,
+                                        chroma_height << 1,
+                                        input_pic->u_buffer,
+                                        input_pic->u_stride,
+                                        2);
+                downsample_2d_c_skipall(input_ptr->cr,
+                                        input_ptr->cr_stride,
+                                        chroma_width << 1,
+                                        chroma_height << 1,
+                                        input_pic->v_buffer,
+                                        input_pic->v_stride,
+                                        2);
+            }
         }
     } else { // 10bit packed
         downsample_2d_c_16_zero2bit_skipall((uint16_t*)input_ptr->luma,
@@ -4922,10 +4960,29 @@ static SvtErrorType copy_frame_buffer(SequenceControlSet* scs, uint8_t* destinat
                               input_pic->y_stride,
                               luma_height,
                               luma_width);
-        svt_av2_copy_wxh_8bit(
-            input_ptr->cb, input_ptr->cb_stride, input_pic->u_buffer, input_pic->u_stride, chroma_height, chroma_width);
-        svt_av2_copy_wxh_8bit(
-            input_ptr->cr, input_ptr->cr_stride, input_pic->v_buffer, input_pic->v_stride, chroma_height, chroma_width);
+        if (scs->static_config.input_layout == SVT_INPUT_LAYOUT_NV12) {
+            svt_av2_deinterleave_uv_8bit(input_ptr->cb,
+                                         input_ptr->cb_stride,
+                                         input_pic->u_buffer,
+                                         input_pic->u_stride,
+                                         input_pic->v_buffer,
+                                         input_pic->v_stride,
+                                         chroma_height,
+                                         chroma_width);
+        } else {
+            svt_av2_copy_wxh_8bit(input_ptr->cb,
+                                  input_ptr->cb_stride,
+                                  input_pic->u_buffer,
+                                  input_pic->u_stride,
+                                  chroma_height,
+                                  chroma_width);
+            svt_av2_copy_wxh_8bit(input_ptr->cr,
+                                  input_ptr->cr_stride,
+                                  input_pic->v_buffer,
+                                  input_pic->v_stride,
+                                  chroma_height,
+                                  chroma_width);
+        }
     } else { // 10bit packed
         uint32_t comp_stride_y = input_pic->y_stride / 4;
 
@@ -5283,12 +5340,31 @@ static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferH
     SvtBufferHeaderType  eos_hdr;
 
     SequenceControlSet* scs = enc_handle_ptr->scs_instance->scs;
-    // A picture has its three planes, and only an EOS comes without a picture. Nothing but an EOS follows the EOS.
+    // A picture has its planes (luma, cb, cr for planar; luma and interleaved cb for NV12),
+    // and only an EOS comes without a picture. Nothing but an EOS follows the EOS.
     const SvtIOFormat* const app_pic = (const SvtIOFormat*)p_buffer->p_buffer;
     const bool               is_eos  = (p_buffer->flags & SVT_BUFFERFLAG_EOS) != 0;
-    if (app_pic ? (!app_pic->luma || !app_pic->cb || !app_pic->cr) : !is_eos) {
-        SVT_ERROR("svt_av2_enc_send_picture() needs the luma, cb and cr planes of the picture\n");
+    const bool               is_nv12 = scs->static_config.input_layout == SVT_INPUT_LAYOUT_NV12;
+    if (app_pic ? (!app_pic->luma || !app_pic->cb || (!is_nv12 && !app_pic->cr)) : !is_eos) {
+        SVT_ERROR(is_nv12
+                      ? "svt_av2_enc_send_picture() needs the luma and interleaved cb/cr planes of the NV12 picture\n"
+                      : "svt_av2_enc_send_picture() needs the luma, cb and cr planes of the picture\n");
         return SVT_ErrorBadParameter;
+    }
+    if (app_pic && is_nv12) {
+        const uint8_t  ss_x    = get_chroma_ssx(scs->static_config.encoder_color_format);
+        const uint32_t ds_shift = scs->first_pass_downsample ? 1u : 0u;
+        const uint32_t luma_w  = (scs->max_input_luma_width - scs->max_input_pad_right) << ds_shift;
+        const uint32_t uv_w    = (((scs->max_input_luma_width - scs->max_input_pad_right) + ss_x) >> ss_x)
+            << (ds_shift + 1u);
+        if (app_pic->y_stride < luma_w || app_pic->cb_stride < uv_w) {
+            SVT_ERROR("NV12 input strides too small: y_stride=%u (need >= %u), cb_stride=%u (need >= %u)\n",
+                      app_pic->y_stride,
+                      luma_w,
+                      app_pic->cb_stride,
+                      uv_w);
+            return SVT_ErrorBadParameter;
+        }
     }
     if (enc_handle_ptr->eos_received && !is_eos) {
         SVT_ERROR("svt_av2_enc_send_picture() was sent a picture after the end of stream\n");

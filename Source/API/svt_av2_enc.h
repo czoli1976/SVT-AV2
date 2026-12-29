@@ -1026,6 +1026,14 @@ typedef struct SvtAv2EncConfiguration {
      * Default is 0. */
     int8_t multiview_dep_qindex_offset;
 
+    /**
+     * @brief Memory layout of input frames passed to svt_av2_enc_send_picture().
+     * SVT_INPUT_LAYOUT_PLANAR (0): separate luma, cb, cr planes.
+     * SVT_INPUT_LAYOUT_NV12 (1): 8-bit 4:2:0 bi-planar (luma + interleaved UV in cb; cr unused).
+     * Requires encoder_color_format == SVT_YUV420 and encoder_bit_depth == 8.
+     * Default is SVT_INPUT_LAYOUT_PLANAR. */
+    SvtInputLayout input_layout;
+
     // clang-format off
     /* Add 128 Byte Padding to Struct to avoid changing the size of the public configuration struct */
     uint8_t padding[128];

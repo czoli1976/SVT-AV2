@@ -121,6 +121,33 @@ void svt_av2_copy_wxh_16bit_neon(uint16_t* src, uint32_t src_stride, uint16_t* d
     }
 }
 
+void svt_av2_deinterleave_uv_8bit_neon(const uint8_t* src_uv, uint32_t src_stride, uint8_t* dst_u,
+                                       uint32_t dst_u_stride, uint8_t* dst_v, uint32_t dst_v_stride, uint32_t height,
+                                       uint32_t width) {
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* src = src_uv + (size_t)y * src_stride;
+        uint8_t*       u   = dst_u + (size_t)y * dst_u_stride;
+        uint8_t*       v   = dst_v + (size_t)y * dst_v_stride;
+        uint32_t       x   = 0;
+
+        for (; x + 16 <= width; x += 16) {
+            const uint8x16x2_t uv = vld2q_u8(src + (size_t)x * 2);
+            vst1q_u8(u + x, uv.val[0]);
+            vst1q_u8(v + x, uv.val[1]);
+        }
+        if (x + 8 <= width) {
+            const uint8x8x2_t uv = vld2_u8(src + (size_t)x * 2);
+            vst1_u8(u + x, uv.val[0]);
+            vst1_u8(v + x, uv.val[1]);
+            x += 8;
+        }
+        for (; x < width; ++x) {
+            u[x] = src[x * 2];
+            v[x] = src[x * 2 + 1];
+        }
+    }
+}
+
 void svt_memcpy_neon(void* dst_ptr, void const* src_ptr, size_t size) {
     const uint8_t* src = src_ptr;
     uint8_t*       dst = dst_ptr;
