@@ -69,6 +69,7 @@ set(arch_neutral_files
     unit_test_utility.c
     unit_test_utility.h
     FilmGrainExpectedResult.h
+    EarlyDeblockTest.cc
     FilmGrainTest.cc
     FixedOutputBackpressureTest.cc
     GlobalMotionUtilTest.cc

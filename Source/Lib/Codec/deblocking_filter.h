@@ -24,16 +24,24 @@ extern "C" {
 struct macroblockd;
 
 // Per-picture 16-bit DLF shadows (recon + source + backup)
-// When only the picture to filter is needed, it goes to the buffers of the thread, that are kept for the next picture
-void svt_aom_dlf_build_shadows(struct SequenceControlSet* scs, PictureControlSet* pcs, DlfBuffers* bufs);
-void svt_aom_dlf_free_shadows(PictureControlSet* pcs);
-void svt_aom_dlf_free_buffers(DlfBuffers* bufs);
+// When only the picture to filter is needed, it goes to buffers that are kept for the next picture. The rows that are already filtered are left out.
+SvtErrorType svt_aom_dlf_build_shadows(struct SequenceControlSet* scs, PictureControlSet* pcs);
+void         svt_aom_dlf_free_shadows(PictureControlSet* pcs);
 
 // Per-thread block context (xd)
 struct macroblockd* svt_aom_dlf_xd_alloc(void);
 void                svt_aom_dlf_xd_free(struct macroblockd* xd);
 
 void svt_av2_dlf_search(PictureControlSet* pcs, struct macroblockd* xd);
+
+// Threads that the deblocking stage can use for a picture
+uint32_t svt_av2_dlf_max_threads(const PictureControlSet* pcs);
+// Early deblocking, see PictureControlSet. Can the rows of this picture be filtered while others are still coded?
+bool svt_av2_dlf_early_allowed(const PictureControlSet* pcs);
+// Filter the next superblock row, that is coded. False if there is nothing to filter in this picture.
+bool svt_av2_dlf_early_row(PictureControlSet* pcs, struct macroblockd* xd);
+// For the tests: 0 when a thread is idle, 1 never, 2 as soon as a row is coded, 3 any of them at random
+extern int svt_av2_dlf_early_mode;
 
 // Superblock rows (vertical edges) or columns (horizontal edges) of the current pass
 int svt_av2_dlf_sb_units(const PictureControlSet* pcs);

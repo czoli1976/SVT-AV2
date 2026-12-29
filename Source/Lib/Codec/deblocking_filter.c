@@ -63,27 +63,103 @@ static void dlf_wrap_yv12(YV12_BUFFER_CONFIG* y, AV2_COMMON* cm, uint16_t* const
 }
 
 // Load one recon/source plane into a 16-bit shadow plane (mi-aligned stride).
-static void dlf_load_plane(uint16_t* dst, int stride, int height, PictureBufferDesc* pic, int pli, bool is_16bit) {
+static void dlf_load_plane(uint16_t* dst, int stride, int start, int height, PictureBufferDesc* pic, int pli,
+                           bool is_16bit) {
     const int src_stride = pic->stride[pli];
+    if (start >= height) {
+        return; // all lines were loaded early
+    }
     const int load_w     = AOMMIN(stride, src_stride);
     if (is_16bit) {
         const uint16_t* s = (const uint16_t*)pic->buffer[pli];
-        for (int r = 0; r < height; r++) {
+        for (int r = start; r < height; r++) {
             svt_memcpy(&dst[(size_t)r * stride], &s[(size_t)r * src_stride], sizeof(uint16_t) * load_w);
         }
     } else {
-        svt_convert_8bit_to_16bit(pic->buffer[pli], src_stride, dst, stride, load_w, height);
+        svt_convert_8bit_to_16bit(pic->buffer[pli] + (size_t)start * src_stride,
+                                  src_stride,
+                                  dst + (size_t)start * stride,
+                                  stride,
+                                  load_w,
+                                  height - start);
     }
 }
 
-void svt_aom_dlf_free_buffers(DlfBuffers* bufs) {
-    for (int pli = 0; pli < 3; pli++) {
-        SVT_FREE(bufs->plane[pli]);
-        bufs->size[pli] = 0;
+// Write lines of the filtered plane back to the recon (16->8 uses the SIMD-dispatched kernel).
+static void dlf_store_plane(const YV12_BUFFER_CONFIG* recon16, int start, int end, PictureBufferDesc* pic, int pli,
+                            bool is_16bit) {
+    const int stride     = recon16->strides[pli > 0];
+    const int rec_stride = pic->stride[pli];
+    const int store_w    = AOMMIN(stride, rec_stride);
+    uint16_t* src        = recon16->buffers[pli] + (size_t)start * stride;
+    if (end <= start) {
+        return;
+    }
+    if (is_16bit) {
+        uint16_t* d = (uint16_t*)pic->buffer[pli] + (size_t)start * rec_stride;
+        for (int r = 0; r < end - start; r++) {
+            svt_memcpy(&d[(size_t)r * rec_stride], &src[(size_t)r * stride], sizeof(uint16_t) * store_w);
+        }
+    } else {
+        svt_convert_16bit_to_8bit(
+            src, stride, pic->buffer[pli] + (size_t)start * rec_stride, rec_stride, store_w, end - start);
     }
 }
 
-void svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs, DlfBuffers* bufs) {
+// First line of a superblock row in a plane
+static int dlf_sb_row_line(const AV2_COMMON* cm, int sb_row, int pli) {
+    return (sb_row * cm->mib_size << MI_SIZE_LOG2) >> (pli ? cm->seq_params.subsampling_y : 0);
+}
+
+// Take the buffers for a picture
+static bool dlf_take_buffers(PictureControlSet* pcs) {
+    EncodeContext* enc_ctx = pcs->scs->enc_ctx;
+    AV2_COMMON*    cm      = pcs->ppcs->av2_cm;
+    if (!pcs->dlf_bufs) {
+        svt_block_on_mutex(enc_ctx->dlf_bufs_mutex);
+        pcs->dlf_bufs = enc_ctx->dlf_bufs;
+        if (pcs->dlf_bufs) {
+            enc_ctx->dlf_bufs = pcs->dlf_bufs->next;
+        }
+        svt_release_mutex(enc_ctx->dlf_bufs_mutex);
+        if (!pcs->dlf_bufs) {
+            SVT_CALLOC_NO_CHECK(pcs->dlf_bufs, 1, sizeof(*pcs->dlf_bufs));
+        }
+        if (!pcs->dlf_bufs) {
+            return false;
+        }
+        pcs->dlf_bufs->next = NULL;
+    }
+    DlfBuffers* bufs = pcs->dlf_bufs;
+    for (int pli = 0; pli < av2_num_planes(cm); pli++) {
+        int stride, height;
+        dlf_plane_dims(cm, pli, cm->mi_params.mi_cols, cm->mi_params.mi_rows, &stride, &height);
+        const size_t sz = sizeof(uint16_t) * (size_t)stride * (height + DLF_SHADOW_PAD); // bottom padding
+        if (bufs->size[pli] < sz) {
+            SVT_FREE(bufs->plane[pli]);
+            bufs->size[pli] = 0;
+            SVT_CALLOC_NO_CHECK(bufs->plane[pli], 1, sz);
+            if (!bufs->plane[pli]) {
+                return false;
+            }
+            bufs->size[pli] = sz;
+        }
+    }
+    return true;
+}
+
+static void dlf_give_buffers(PictureControlSet* pcs) {
+    EncodeContext* enc_ctx = pcs->scs->enc_ctx;
+    if (pcs->dlf_bufs) {
+        svt_block_on_mutex(enc_ctx->dlf_bufs_mutex);
+        pcs->dlf_bufs->next = enc_ctx->dlf_bufs;
+        enc_ctx->dlf_bufs   = pcs->dlf_bufs;
+        svt_release_mutex(enc_ctx->dlf_bufs_mutex);
+        pcs->dlf_bufs = NULL;
+    }
+}
+
+SvtErrorType svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs) {
     PictureParentControlSet* ppcs     = pcs->ppcs;
     AV2_COMMON*              av2cm    = ppcs->av2_cm;
     bool                     is_16bit = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
@@ -95,40 +171,46 @@ void svt_aom_dlf_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs, 
     const int num_planes = av2_num_planes(av2cm);
     const int mi_cols    = av2cm->mi_params.mi_cols;
     const int mi_rows    = av2cm->mi_params.mi_rows;
+    if (ppcs->dlf_ctrls.pick_from_q && !dlf_take_buffers(pcs)) {
+        return SVT_ErrorInsufficientResources;
+    }
     for (int pli = 0; pli < num_planes; pli++) {
         int stride, height;
         dlf_plane_dims(av2cm, pli, mi_cols, mi_rows, &stride, &height);
         const size_t sz = sizeof(uint16_t) * (size_t)stride * (height + DLF_SHADOW_PAD); // bottom padding
         // Only the search needs the other two. The filter does not read the padding, so it can keep old samples.
         if (ppcs->dlf_ctrls.pick_from_q) {
-            if (bufs->size[pli] < sz) {
-                SVT_FREE(bufs->plane[pli]);
-                SVT_CALLOC_NO_CHECK(bufs->plane[pli], 1, sz);
-                bufs->size[pli] = sz;
-            }
-            pcs->dlf_shadow_bak[pli] = bufs->plane[pli];
-            dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, height, recon_pic, pli, is_16bit);
+            pcs->dlf_shadow_bak[pli] = pcs->dlf_bufs->plane[pli];
+            dlf_load_plane(pcs->dlf_shadow_bak[pli],
+                           stride,
+                           dlf_sb_row_line(av2cm, pcs->dlf_rows_done, pli),
+                           height,
+                           recon_pic,
+                           pli,
+                           is_16bit);
             continue;
         }
         SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_bak[pli], 1, sz);
-        dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, height, recon_pic, pli, is_16bit);
+        dlf_load_plane(pcs->dlf_shadow_bak[pli], stride, 0, height, recon_pic, pli, is_16bit);
         SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_recon[pli], 1, sz);
         SVT_CALLOC_NO_CHECK(pcs->dlf_shadow_src[pli], 1, sz);
-        dlf_load_plane(pcs->dlf_shadow_recon[pli], stride, height, recon_pic, pli, is_16bit);
-        dlf_load_plane(pcs->dlf_shadow_src[pli], stride, height, input_pic, pli, is_16bit);
+        dlf_load_plane(pcs->dlf_shadow_recon[pli], stride, 0, height, recon_pic, pli, is_16bit);
+        dlf_load_plane(pcs->dlf_shadow_src[pli], stride, 0, height, input_pic, pli, is_16bit);
     }
+    return SVT_ErrorNone;
 }
 
 void svt_aom_dlf_free_shadows(PictureControlSet* pcs) {
     for (int pli = 0; pli < 3; pli++) {
         if (pcs->ppcs->dlf_ctrls.pick_from_q) {
-            pcs->dlf_shadow_bak[pli] = NULL; // owned by the thread
+            pcs->dlf_shadow_bak[pli] = NULL; // of the buffers
             continue;
         }
         SVT_FREE(pcs->dlf_shadow_recon[pli]);
         SVT_FREE(pcs->dlf_shadow_src[pli]);
         SVT_FREE(pcs->dlf_shadow_bak[pli]);
     }
+    dlf_give_buffers(pcs);
 }
 
 // Per-thread block context (xd)
@@ -210,7 +292,7 @@ void svt_av2_dlf_search(PictureControlSet* pcs, struct macroblockd* xd) {
 int svt_av2_dlf_sb_units(const PictureControlSet* pcs) {
     const AV2_COMMON* const cm = pcs->ppcs->av2_cm;
     const int               mi = pcs->dlf_horz_pass ? cm->mi_params.mi_cols : cm->mi_params.mi_rows;
-    return (mi + cm->mib_size - 1) / cm->mib_size;
+    return (mi + cm->mib_size - 1) / cm->mib_size - (pcs->dlf_horz_pass ? 0 : pcs->dlf_rows_done);
 }
 
 void svt_av2_dlf_units(PictureControlSet* pcs, struct macroblockd* xd) {
@@ -228,11 +310,82 @@ void svt_av2_dlf_units(PictureControlSet* pcs, struct macroblockd* xd) {
             return;
         }
         if (pcs->dlf_horz_pass) {
-            av2_loop_filter_horz_sb_col(&recon16, cm, xd, num_planes, unit * cm->mib_size);
+            av2_loop_filter_horz_sb_col(
+                &recon16, cm, xd, num_planes, pcs->dlf_rows_done * cm->mib_size, unit * cm->mib_size);
         } else {
-            av2_loop_filter_vert_sb_row(&recon16, cm, xd, num_planes, unit * cm->mib_size);
+            av2_loop_filter_vert_sb_row(&recon16, cm, xd, num_planes, (pcs->dlf_rows_done + unit) * cm->mib_size);
         }
     }
+}
+
+int svt_av2_dlf_early_mode = 0;
+
+// One thread for each 640x360 samples: the passes of a smaller picture are too short to wake up other threads
+uint32_t svt_av2_dlf_max_threads(const PictureControlSet* pcs) {
+    return MAX(1, (uint32_t)pcs->ppcs->aligned_width * pcs->ppcs->aligned_height / (640 * 360));
+}
+
+bool svt_av2_dlf_early_allowed(const PictureControlSet* pcs) {
+    const SequenceControlSet* scs = pcs->scs;
+    const AV2_COMMON*         cm  = pcs->ppcs->av2_cm;
+    // With several threads the deblocking stage is short, and few rows are coded much before the last block
+    if (svt_av2_dlf_early_mode == 0 && svt_av2_dlf_max_threads(pcs) > 1) {
+        return false;
+    }
+    // Block copy reads samples of the current picture before deblocking, a recode would code the picture again
+    return svt_av2_dlf_early_mode != 1 && scs->static_config.rtc && pcs->enc_mode >= ENC_M13 &&
+        pcs->ppcs->dlf_ctrls.enabled && pcs->ppcs->dlf_ctrls.pick_from_q && !cm->features.allow_intrabc &&
+        !cm->bridge_frame_info.is_bridge_frame && scs->static_config.max_bit_rate == 0 &&
+        scs->static_config.rate_control_mode != SVT_AV2_RC_MODE_VBR &&
+        (cm->mi_params.mi_rows + cm->mib_size - 1) / cm->mib_size <= DLF_EARLY_MAX_SB_ROWS &&
+        cm->tiles.cols <= DLF_EARLY_MAX_TILE_COLS;
+}
+
+/*
+The vertical edges of a superblock row, then its horizontal edges. Those of its top change lines of the row above, whose
+vertical edges are done, and no edge reads or changes a sample of the row below. So the rows one after the other give the
+same samples as the two passes over the picture. The row above is final after it. Its samples go back to the recon only
+now: intra prediction reads the unfiltered lines next to a block, and all the blocks below that row are coded.
+*/
+bool svt_av2_dlf_early_row(PictureControlSet* pcs, struct macroblockd* xd) {
+    AV2_COMMON* const        cm         = pcs->ppcs->av2_cm;
+    const struct loopfilter* lf         = &cm->lf;
+    const bool               is_16bit   = pcs->scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
+    const int                num_planes = av2_num_planes(cm);
+    const int                row        = pcs->dlf_rows_done;
+    const int                mi_cols    = cm->mi_params.mi_cols;
+    const int                mi_rows    = cm->mi_params.mi_rows;
+    if (row == 0) {
+        if (!dlf_take_buffers(pcs)) {
+            return false;
+        }
+        av2_pick_filter_level(cm, xd, NULL, NULL, NULL, 0, num_planes, 0, 0, 1);
+        if (!lf->apply_deblocking_filter[0] && !lf->apply_deblocking_filter[1]) {
+            return false;
+        }
+        av2_loop_filter_frame_init(cm, 0, num_planes);
+    }
+    PictureBufferDesc* recon_pic;
+    svt_aom_get_recon_pic(pcs, &recon_pic, is_16bit);
+    YV12_BUFFER_CONFIG recon16;
+    dlf_wrap_yv12(&recon16, cm, pcs->dlf_bufs->plane, num_planes, mi_cols, mi_rows);
+    for (int pli = 0; pli < num_planes; pli++) {
+        dlf_load_plane(pcs->dlf_bufs->plane[pli],
+                       recon16.strides[pli > 0],
+                       dlf_sb_row_line(cm, row, pli),
+                       AOMMIN(dlf_sb_row_line(cm, row + 1, pli), recon16.heights[pli > 0]),
+                       recon_pic,
+                       pli,
+                       is_16bit);
+    }
+    dlf_reset_xd(xd, cm, num_planes);
+    av2_loop_filter_vert_sb_row(&recon16, cm, xd, num_planes, row * cm->mib_size);
+    av2_loop_filter_horz_sb_row(&recon16, cm, xd, num_planes, row * cm->mib_size);
+    for (int pli = 0; pli < num_planes && row > 0; pli++) {
+        dlf_store_plane(
+            &recon16, dlf_sb_row_line(cm, row - 1, pli), dlf_sb_row_line(cm, row, pli), recon_pic, pli, is_16bit);
+    }
+    return true;
 }
 
 /*
@@ -270,36 +423,29 @@ SvtErrorType svt_av2_dlf_frame(SequenceControlSet* scs, PictureControlSet* pcs, 
     // 2. Reset the block context, then filter the shadow in place.
     dlf_reset_xd(xd, av2cm, num_planes);
 
-    if (run_pass && !av2cm->bridge_frame_info.is_bridge_frame) {
+    if (pcs->dlf_rows_done == 0 && !run_pass) {
+        av2_loop_filter_frame(&recon16, av2cm, xd, 0, num_planes, 0);
+    } else if (!av2cm->bridge_frame_info.is_bridge_frame) {
         av2_loop_filter_frame_init(av2cm, 0, num_planes);
         for (int pass = 0; pass < 2; pass++) {
             pcs->dlf_horz_pass     = pass == 1;
             pcs->dlf_next_unit     = 0;
+            if (!run_pass) {
+                svt_av2_dlf_units(pcs, xd);
+                continue;
+            }
             const SvtErrorType err = run_pass(pcs, run_ctx);
             if (err != SVT_ErrorNone) {
                 return err;
             }
         }
-    } else {
-        av2_loop_filter_frame(&recon16, av2cm, xd, 0, num_planes, 0);
     }
 
-    // 3. Write the filtered shadow back to the recon (16->8 uses the SIMD-dispatched kernel).
+    // 3. Write the filtered shadow back to the recon. Of the rows filtered early only the last one is left.
+    const int first_row = AOMMAX(pcs->dlf_rows_done - 1, 0);
     for (int pli = 0; pli < num_planes; pli++) {
-        const int is_uv      = pli > 0;
-        const int stride     = recon16.strides[is_uv];
-        const int height     = recon16.heights[is_uv];
-        const int rec_stride = recon_pic->stride[pli];
-        const int store_w    = AOMMIN(stride, rec_stride);
-        uint16_t* src16      = recon16.buffers[pli];
-        if (is_16bit) {
-            uint16_t* d = (uint16_t*)recon_pic->buffer[pli];
-            for (int r = 0; r < height; r++) {
-                svt_memcpy(&d[(size_t)r * rec_stride], &src16[(size_t)r * stride], sizeof(uint16_t) * store_w);
-            }
-        } else {
-            svt_convert_16bit_to_8bit(src16, stride, recon_pic->buffer[pli], rec_stride, store_w, height);
-        }
+        dlf_store_plane(
+            &recon16, dlf_sb_row_line(av2cm, first_row, pli), recon16.heights[pli > 0], recon_pic, pli, is_16bit);
     }
     return SVT_ErrorNone;
 }

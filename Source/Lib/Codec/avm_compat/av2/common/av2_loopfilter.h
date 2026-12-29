@@ -79,7 +79,10 @@ void av2_loop_filter_frame_init(struct AV2Common* cm, int plane_start, int plane
 void av2_loop_filter_vert_sb_row(struct yv12_buffer_config* frame, struct AV2Common* cm, struct macroblockd* xd,
                                  int num_planes, int mi_row);
 void av2_loop_filter_horz_sb_col(struct yv12_buffer_config* frame, struct AV2Common* cm, struct macroblockd* xd,
-                                 int num_planes, int mi_col);
+                                 int num_planes, int mi_row_start, int mi_col);
+// Horizontal edges of a superblock row, once the vertical edges of this row and all edges of the one above are filtered
+void av2_loop_filter_horz_sb_row(struct yv12_buffer_config* frame, struct AV2Common* cm, struct macroblockd* xd,
+                                 int num_planes, int mi_row);
 void av2_loop_filter_frame(struct yv12_buffer_config* frame, struct AV2Common* cm, struct macroblockd* xd,
                            int plane_start, int plane_end, int partial_frame);
 void av2_filter_block_plane_vert(struct AV2Common* const cm, const MACROBLOCKD* const xd, const int plane,

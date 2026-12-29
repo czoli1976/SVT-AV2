@@ -44,7 +44,7 @@
 
 void av2_tile_init(TileInfo* tile, const AV2_COMMON* cm, int row, int col);
 
-static void update_qindex_for_skipped_sb(PictureControlSet* pcs) {
+static void update_qindex_for_skipped_sb_row(PictureControlSet* pcs, int sb_row) {
     AV2_COMMON* const cm = pcs->ppcs->av2_cm;
     if (!cm->delta_q_info.delta_q_present_flag) {
         return;
@@ -53,61 +53,69 @@ static void update_qindex_for_skipped_sb(PictureControlSet* pcs) {
     const TilesInfo* const      tiles_info = &pcs->ppcs->av1_cm->tiles_info;
     CommonModeInfoParams* const mi_params  = &cm->mi_params;
     const int                   mib_size   = cm->mib_size;
+    const int                   mi_row          = sb_row * mib_size;
     const uint32_t              pic_width_in_sb = (uint32_t)DIVIDE_AND_CEIL(pcs->scs->max_input_luma_width,
                                                                             block_size_wide[cm->sb_size]);
 
     int last_seg_qindex = -1;
     int qindex_dc[3] = {0}, qindex_ac[3] = {0};
 
+    bool tile_start = false;
+    int  mi_row_end = mi_params->mi_rows;
     for (int tile_row = 0; tile_row < tiles_info->tile_rows; ++tile_row) {
-        for (int tile_col = 0; tile_col < tiles_info->tile_cols; ++tile_col) {
-            const int mi_row_end = AOMMIN(tiles_info->tile_row_start_mi[tile_row + 1], mi_params->mi_rows);
-            const int mi_col_end = AOMMIN(tiles_info->tile_col_start_mi[tile_col + 1], mi_params->mi_cols);
+        tile_start |= tiles_info->tile_row_start_mi[tile_row] == mi_row;
+    }
+    mi_row_end = AOMMIN(mi_row + mib_size, mi_row_end);
 
-            // The delta-q predictor is reset at the start of every tile.
-            int current_base_qindex = cm->quant_params.base_qindex;
+    for (int tile_col = 0; tile_col < tiles_info->tile_cols; ++tile_col) {
+        const int mi_col_end = AOMMIN(tiles_info->tile_col_start_mi[tile_col + 1], mi_params->mi_cols);
 
-            for (int mi_row = tiles_info->tile_row_start_mi[tile_row]; mi_row < mi_row_end; mi_row += mib_size) {
-                for (int mi_col = tiles_info->tile_col_start_mi[tile_col]; mi_col < mi_col_end; mi_col += mib_size) {
-                    MB_MODE_INFO* const sb_mbmi = mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_row, mi_col)];
+        // The delta-q predictor is reset at the start of every tile.
+        int current_base_qindex = tile_start ? cm->quant_params.base_qindex : pcs->dlf_tile_qindex[tile_col];
 
-                    const uint32_t sb_index = (mi_col / mib_size) + (mi_row / mib_size) * pic_width_in_sb;
+        for (int mi_col = tiles_info->tile_col_start_mi[tile_col]; mi_col < mi_col_end; mi_col += mib_size) {
+            MB_MODE_INFO* const sb_mbmi = mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_row, mi_col)];
 
-                    const bool sb_skipped = sb_mbmi->sb_type[PLANE_TYPE_Y] == cm->sb_size &&
-                        sb_mbmi->skip_txfm[PLANE_TYPE_Y];
-                    if (!sb_skipped) {
-                        current_base_qindex = pcs->sb_ptr_array[sb_index]->qindex;
+            const uint32_t sb_index = (mi_col / mib_size) + sb_row * pic_width_in_sb;
+
+            const bool sb_skipped = sb_mbmi->sb_type[PLANE_TYPE_Y] == cm->sb_size && sb_mbmi->skip_txfm[PLANE_TYPE_Y];
+            if (!sb_skipped) {
+                current_base_qindex = pcs->sb_ptr_array[sb_index]->qindex;
+            }
+
+            const int sb_mi_col_end = AOMMIN(mi_col + mib_size, mi_col_end);
+            for (int mi_y = mi_row; mi_y < mi_row_end; ++mi_y) {
+                MB_MODE_INFO** const mi_row_base = &mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_y, 0)];
+                for (int mi_x = mi_col; mi_x < sb_mi_col_end; ++mi_x) {
+                    MB_MODE_INFO** const mi   = mi_row_base + mi_x;
+                    MB_MODE_INFO* const  mbmi = *mi;
+                    // Once per block: its other positions in the superblock share the mode info
+                    if ((mi_x > mi_col && mi[-1] == mbmi) || (mi_y > mi_row && mi[-mi_params->mi_stride] == mbmi)) {
+                        continue;
                     }
 
-                    const int sb_mi_row_end = AOMMIN(mi_row + mib_size, mi_row_end);
-                    const int sb_mi_col_end = AOMMIN(mi_col + mib_size, mi_col_end);
-                    for (int mi_y = mi_row; mi_y < sb_mi_row_end; ++mi_y) {
-                        MB_MODE_INFO** const mi_row_base =
-                            &mi_params->mi_grid_base[get_mi_grid_idx(mi_params, mi_y, 0)];
-                        for (int mi_x = mi_col; mi_x < sb_mi_col_end; ++mi_x) {
-                            MB_MODE_INFO** const mi   = mi_row_base + mi_x;
-                            MB_MODE_INFO* const  mbmi = *mi;
-                            // Once per block: its other positions in the superblock share the mode info
-                            if ((mi_x > mi_col && mi[-1] == mbmi) ||
-                                (mi_y > mi_row && mi[-mi_params->mi_stride] == mbmi)) {
-                                continue;
-                            }
+                    mbmi->current_qindex = current_base_qindex;
 
-                            mbmi->current_qindex = current_base_qindex;
-
-                            const int seg_qindex = av2_get_qindex(
-                                &cm->seg, mbmi->segment_id, current_base_qindex, cm->seq_params.bit_depth);
-                            if (seg_qindex != last_seg_qindex) {
-                                get_qindex_with_offsets(cm, seg_qindex, qindex_dc, qindex_ac);
-                                last_seg_qindex = seg_qindex;
-                            }
-                            memcpy(mbmi->final_qindex_dc, qindex_dc, sizeof(qindex_dc));
-                            memcpy(mbmi->final_qindex_ac, qindex_ac, sizeof(qindex_ac));
-                        }
+                    const int seg_qindex = av2_get_qindex(
+                        &cm->seg, mbmi->segment_id, current_base_qindex, cm->seq_params.bit_depth);
+                    if (seg_qindex != last_seg_qindex) {
+                        get_qindex_with_offsets(cm, seg_qindex, qindex_dc, qindex_ac);
+                        last_seg_qindex = seg_qindex;
                     }
+                    memcpy(mbmi->final_qindex_dc, qindex_dc, sizeof(qindex_dc));
+                    memcpy(mbmi->final_qindex_ac, qindex_ac, sizeof(qindex_ac));
                 }
             }
         }
+        pcs->dlf_tile_qindex[tile_col] = current_base_qindex;
+    }
+}
+
+// The rows that were deblocked early are done
+static void update_qindex_for_skipped_sb(PictureControlSet* pcs) {
+    const AV2_COMMON* const cm = pcs->ppcs->av2_cm;
+    for (int row = pcs->dlf_rows_done; row * cm->mib_size < cm->mi_params.mi_rows; ++row) {
+        update_qindex_for_skipped_sb_row(pcs, row);
     }
 }
 
@@ -116,6 +124,7 @@ static void enc_dec_context_dctor(Ptr p) {
     EncDecContext* obj        = (EncDecContext*)thread_ctx->priv;
     SVT_DELETE(obj->md_ctx);
     SVT_DELETE(obj->input_sample16bit_buffer);
+    svt_aom_dlf_xd_free(obj->dlf_xd);
     SVT_FREE_ARRAY(obj);
 }
 
@@ -135,6 +144,13 @@ SvtErrorType svt_aom_enc_dec_context_ctor(ThreadContext* thread_ctx, const EncHa
     thread_ctx->dctor = enc_dec_context_dctor;
 
     ed_ctx->is_16bit = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
+
+    if (static_config->rtc && static_config->enc_mode >= ENC_M13 && scs->lp > 1) {
+        ed_ctx->dlf_xd = svt_aom_dlf_xd_alloc();
+        if (!ed_ctx->dlf_xd) {
+            return SVT_ErrorInsufficientResources;
+        }
+    }
 
     // Input/Output System Resource Manager FIFOs
     ed_ctx->mode_decision_input_fifo_ptr = svt_system_resource_get_consumer_fifo(
@@ -440,6 +456,16 @@ static SvtErrorType assign_tile_group_segments(PictureControlSet* pcs, uint16_t*
         const uint32_t row = *segment / seg->segment_band_count;
         seg->remaining_sbs -= seg->valid_sb_count_array[*segment];
         seg->segment_time[*segment] = (uint32_t)(now - *start_time);
+        if (*segment == seg->row_array[row].ending_seg_index) {
+            // The last segment of a row: its superblock rows are coded in this tile group
+            const TileGroupInfo* tg = &pcs->ppcs->tile_group_info[*tile_group];
+            for (uint32_t y = 0; y < seg->sb_row_count; ++y) {
+                const uint32_t sb_row = tg->tile_group_sb_start_y + y;
+                if (y * seg->segment_row_count / seg->sb_row_count == row && sb_row < DLF_EARLY_MAX_SB_ROWS) {
+                    pcs->dlf_sbs_coded[sb_row] += tg->tile_group_width_in_sb;
+                }
+            }
+        }
         if (*segment < seg->row_array[row].ending_seg_index && --seg->dep_map.dependency_map[*segment + 1] == 0) {
             seg->ready_rows |= 1ull << row;
             ++new_ready;
@@ -1712,6 +1738,55 @@ static void assign_ep_neighbor_arrays(PictureControlSet* pcs, EncDecContext* ed_
     }
 }
 
+/*
+Early deblocking: a thread without a block to code filters superblock rows that are coded, until there is a block for it.
+A row is filtered in the same way here and in the deblocking stage, that does the rows that are left. So the output does
+not depend on how many rows are filtered here. The picture cannot leave the stage meanwhile: this thread has not reported
+its own superblocks yet.
+*/
+static void deblock_early(PictureControlSet* pcs, struct macroblockd* xd, bool idle) {
+    const AV2_COMMON* const cm        = pcs->ppcs->av2_cm;
+    const int               sb_rows   = (cm->mi_params.mi_rows + cm->mib_size - 1) / cm->mib_size;
+    const int               sb_cols   = (cm->mi_params.mi_cols + cm->mib_size - 1) / cm->mib_size;
+    const uint16_t          tg_count  = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
+    const int               test_mode = svt_av2_dlf_early_mode;
+
+    if (!xd || (!idle && test_mode < 2) || !svt_av2_dlf_early_allowed(pcs)) {
+        return;
+    }
+    for (;;) {
+        svt_block_on_mutex(pcs->enc_dec_sched_mutex);
+        const int row         = pcs->dlf_rows_done;
+        bool      block_waits = false;
+        uint32_t  sbs_to_code = 0;
+        for (uint16_t i = 0; i < tg_count; ++i) {
+            block_waits |= pcs->enc_dec_segment_ctrl[i]->ready_rows != 0;
+            sbs_to_code += pcs->enc_dec_segment_ctrl[i]->remaining_sbs;
+        }
+        bool filter = !pcs->dlf_early_busy && row < sb_rows && pcs->dlf_sbs_coded[row] == sb_cols;
+        if (test_mode == 0) {
+            // With all blocks coded, the deblocking stage goes on, that can use more threads
+            filter &= !block_waits && sbs_to_code > 0;
+        } else if (test_mode == 3) {
+            filter &= rand() % 2;
+        }
+        pcs->dlf_early_busy |= filter;
+        svt_release_mutex(pcs->enc_dec_sched_mutex);
+        if (!filter) {
+            return;
+        }
+        update_qindex_for_skipped_sb_row(pcs, row);
+        const bool done = svt_av2_dlf_early_row(pcs, xd);
+        svt_block_on_mutex(pcs->enc_dec_sched_mutex);
+        pcs->dlf_early_busy = false;
+        pcs->dlf_rows_done += done;
+        svt_release_mutex(pcs->enc_dec_sched_mutex);
+        if (!done) {
+            return;
+        }
+    }
+}
+
 SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
     // Context & SCS & PCS
     EncDecContext* ed_ctx = (EncDecContext*)context;
@@ -1862,6 +1937,9 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                 if (return_error != SVT_ErrorNone) {
                     svt_release_object(enc_dec_tasks_wrapper);
                     return return_error;
+                }
+                if (share_tile_groups) {
+                    deblock_early(pcs, ed_ctx->dlf_xd, !continue_processing);
                 }
                 if (!continue_processing) {
                     break;
