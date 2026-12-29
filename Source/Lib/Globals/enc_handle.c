@@ -241,6 +241,22 @@ static bool is_pic_dimension_single_sb(uint32_t sb_size, uint16_t pic_dimension)
     return ((pic_dimension + sb_size - 1) / sb_size) == 1;
 }
 
+#define RTC_MIN_TILE_SIDE 128
+
+/*
+Real-time encoding codes one picture at a time, and few blocks of a small picture can be coded together. With 2x2 tiles
+the threads find more of them. More tiles cost bitrate and are hardly faster. No split makes a side shorter than
+RTC_MIN_TILE_SIDE, so small pictures get 2 tiles or 1.
+*/
+void svt_aom_get_rtc_tiles(uint32_t width, uint32_t height, uint32_t lp, int32_t* log2_rows, int32_t* log2_cols) {
+    *log2_rows = *log2_cols = 0;
+    if (lp <= PARALLEL_LEVEL_1) {
+        return;
+    }
+    *log2_rows = height >= 2 * RTC_MIN_TILE_SIDE;
+    *log2_cols = width >= 2 * RTC_MIN_TILE_SIDE;
+}
+
 /*********************************************************************************
 * set_segments_numbers: Set the segment numbers for difference processes
 ***********************************************************************************/
@@ -3732,6 +3748,13 @@ static void set_param_based_on_input(SequenceControlSet* scs) {
 
     scs->static_config.source_width  = scs->max_input_luma_width;
     scs->static_config.source_height = scs->max_input_luma_height;
+    if (scs->static_config.rtc && scs->tiles_not_set && scs->static_config.resize_mode == RESIZE_NONE) {
+        svt_aom_get_rtc_tiles(scs->max_input_luma_width,
+                              scs->max_input_luma_height,
+                              scs->static_config.level_of_parallelism,
+                              &scs->static_config.tile_rows,
+                              &scs->static_config.tile_columns);
+    }
     if (scs->static_config.resize_mode > RESIZE_NONE) {
         if (scs->static_config.tile_rows || scs->static_config.tile_columns) {
             // disable tiles if resize is on
@@ -4162,7 +4185,8 @@ static void copy_api_from_app(SequenceControlSet* scs, SvtAv2EncConfiguration* c
     // MD Parameters
     scs->enable_hbd_mode_decision = config_struct->encoder_bit_depth > 8 ? DEFAULT : 0;
     {
-        if (config_struct->tile_rows == DEFAULT && config_struct->tile_columns == DEFAULT) {
+        scs->tiles_not_set = config_struct->tile_rows == DEFAULT && config_struct->tile_columns == DEFAULT;
+        if (scs->tiles_not_set) {
             scs->static_config.tile_rows    = 0;
             scs->static_config.tile_columns = 0;
 

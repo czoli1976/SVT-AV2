@@ -628,7 +628,8 @@ typedef struct SvtAv2EncConfiguration {
 
     /* Log 2 Tile Rows and columns . 0 means no tiling,1 means that we split the dimension
         * into 2
-        * Default is 0. */
+        * Default is -1 for both: no tiles, or in real-time mode with several threads up to 4 tiles,
+        * depending on the picture size. With one of them set, the other is 0. */
     int32_t tile_columns;
     int32_t tile_rows;
 

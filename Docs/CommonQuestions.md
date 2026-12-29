@@ -118,8 +118,8 @@ Not yet. `--film-grain` and `--fgs-table` are rejected.
 
 SVT-AV2 runs its processing stages in parallel, on several pictures at once and
 on segments of each picture. It does not need tiles for parallelism, but tiles
-(`--tile-rows`, `--tile-columns`, off by default) let more threads work on one
-picture, at some cost in compression.
+(`--tile-rows`, `--tile-columns`, off by default except in real-time mode) let
+more threads work on one picture, at some cost in compression.
 
 `--lp` (0 to 6) selects the level of parallelism. It is not a thread count. 0,
 the default, picks a level from the number of cores. Higher levels use more
