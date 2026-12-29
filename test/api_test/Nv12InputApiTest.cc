@@ -422,4 +422,112 @@ TEST(Nv12InputApiTest, ParseParameterAndStrideValidation) {
     ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
 }
 
+TEST(Nv12InputApiTest, ResChangeEventValidatesPendingStrides) {
+    SvtComponentType *handle = nullptr;
+    SvtAv2EncConfiguration config{};
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_init_handle(&handle, &config));
+    config.source_width = 320;
+    config.source_height = 184;
+    config.frame_rate_numerator = 30;
+    config.frame_rate_denominator = 1;
+    config.encoder_bit_depth = SVT_EIGHT_BIT;
+    config.encoder_color_format = SVT_YUV420;
+    config.input_layout = SVT_INPUT_LAYOUT_NV12;
+    config.pred_structure = LOW_DELAY;
+    config.rtc = false;
+    config.tile_columns = 0;
+    config.tile_rows = 0;
+    config.enc_mode = 5;
+    config.tune = 1;
+    config.hierarchical_levels = 0;
+    config.look_ahead_distance = 0;
+    config.recode_loop = 0;
+    config.rate_control_mode = SVT_AV2_RC_MODE_CBR;
+    config.target_bit_rate = 300000;
+    config.intra_period_length = 100;
+    config.intra_refresh_type = SVT_AV2_KF_REFRESH;
+    config.level_of_parallelism = 2;
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_set_parameter(handle, &config));
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_init(handle));
+
+    auto make_frame = [](uint32_t w, uint32_t h, uint32_t y_stride, uint32_t uv_stride,
+                         int64_t pts, SvtAv2PictureType pic_type,
+                         std::vector<uint8_t> *y, std::vector<uint8_t> *uv,
+                         SvtIOFormat *pic, SvtBufferHeaderType *hdr) {
+        y->assign(static_cast<size_t>(y_stride) * h, 100);
+        uv->assign(static_cast<size_t>(uv_stride) * (h / 2), 128);
+        *pic = SvtIOFormat{};
+        pic->luma = y->data();
+        pic->cb = uv->data();
+        pic->cr = nullptr;
+        pic->y_stride = y_stride;
+        pic->cb_stride = uv_stride;
+
+        *hdr = SvtBufferHeaderType{};
+        hdr->size = sizeof(*hdr);
+        hdr->p_buffer = reinterpret_cast<uint8_t *>(pic);
+        hdr->n_filled_len = w * h * 3 / 2;
+        hdr->pts = pts;
+        hdr->pic_type = pic_type;
+    };
+
+    std::vector<uint8_t> y, uv;
+    SvtIOFormat pic{};
+    SvtBufferHeaderType hdr{};
+    int64_t pts = 0;
+
+    auto drain_one = [&]() {
+        SvtBufferHeaderType *packet = nullptr;
+        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 0));
+        ASSERT_NE(nullptr, packet);
+        EXPECT_GT(packet->n_filled_len, 0u);
+        svt_av2_enc_release_out_buffer(&packet);
+    };
+
+    // 1. Initial keyframe at 320x184.
+    make_frame(320, 184, 320, 320, pts++, SVT_AV2_KEY_PICTURE, &y, &uv, &pic, &hdr);
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &hdr));
+    ASSERT_NO_FATAL_FAILURE(drain_one());
+
+    // 2. RES_CHANGE_EVENT to 160x96 with undersized stride for the pending width
+    //    (cb_stride=158 < 160) must be rejected BEFORE mutating scs geometry.
+    SvtAv2InputPicDef shrink_def{};
+    shrink_def.input_luma_width = 160;
+    shrink_def.input_luma_height = 96;
+    SvtPrivDataNode shrink_node{};
+    shrink_node.node_type = RES_CHANGE_EVENT;
+    shrink_node.size = sizeof(shrink_def);
+    shrink_node.data = &shrink_def;
+    make_frame(160, 96, 160, 158, pts, SVT_AV2_KEY_PICTURE, &y, &uv, &pic, &hdr);
+    hdr.p_app_private = &shrink_node;
+    EXPECT_EQ(SVT_ErrorBadParameter, svt_av2_enc_send_picture(handle, &hdr));
+
+    // 3. Because step 2 did not mutate scs, the encoder's active geometry is still
+    //    320x184: a 160-byte stride without RES_CHANGE_EVENT is still rejected,
+    //    while a normal 320x184 delta frame encodes and drains cleanly.
+    make_frame(160, 96, 160, 160, pts, SVT_AV2_INVALID_PICTURE, &y, &uv, &pic, &hdr);
+    EXPECT_EQ(SVT_ErrorBadParameter, svt_av2_enc_send_picture(handle, &hdr));
+
+    make_frame(320, 184, 320, 320, pts++, SVT_AV2_INVALID_PICTURE, &y, &uv, &pic, &hdr);
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &hdr));
+    ASSERT_NO_FATAL_FAILURE(drain_one());
+
+    SvtBufferHeaderType eos{};
+    eos.size = sizeof(eos);
+    eos.flags = SVT_BUFFERFLAG_EOS;
+    eos.pic_type = SVT_AV2_INVALID_PICTURE;
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &eos));
+
+    for (bool done = false; !done;) {
+        SvtBufferHeaderType *packet = nullptr;
+        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 1));
+        ASSERT_NE(nullptr, packet);
+        done = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
+        svt_av2_enc_release_out_buffer(&packet);
+    }
+
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit(handle));
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
+}
+
 }  // namespace
