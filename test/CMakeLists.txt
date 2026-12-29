@@ -69,6 +69,7 @@ set(arch_neutral_files
     unit_test_utility.c
     unit_test_utility.h
     FilmGrainExpectedResult.h
+    EarlyDeblockTest.cc
     FilmGrainTest.cc
     FixedOutputBackpressureTest.cc
     GlobalMotionUtilTest.cc
@@ -127,6 +128,7 @@ set(multi_arch_files
     WedgeUtilTest.cc
     av2_highbd_convolve_test.cc
     cdef_test.cc
+    HighbdLoopFilterTest.cc
     compute_mean_test.cc
     convolve_test.cc
     corner_match_test.cc

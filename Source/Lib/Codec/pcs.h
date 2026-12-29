@@ -144,6 +144,9 @@ typedef struct CdefDirData {
     int32_t var[CDEF_NBLOCKS][CDEF_NBLOCKS];
 } CdefDirData;
 
+#define DLF_EARLY_MAX_SB_ROWS 256
+#define DLF_EARLY_MAX_TILE_COLS 64
+
 typedef struct PictureControlSet {
     /*!< Pointer to the dtor of the struct*/
     Dctor                      dctor;
@@ -223,6 +226,11 @@ typedef struct PictureControlSet {
     uint16_t*    dlf_shadow_recon[3];
     uint16_t*    dlf_shadow_src[3];
     uint16_t*    dlf_shadow_bak[3];
+    // DLF on several threads: next superblock row (vertical edges) or column (horizontal edges), under
+    // cdef_search_mutex, and the semaphore that each helper task posts when it is done
+    bool   dlf_horz_pass;
+    int    dlf_next_unit;
+    Handle dlf_task_done;
     uint16_t*    lr_shadow_recon[3];
     uint16_t*    lr_shadow_src[3];
 
@@ -408,6 +416,14 @@ typedef struct PictureControlSet {
     bool mimic_only_tx_4x4;
     // Deblock-aware NONE cost in the partition search (avm enable_deblock_for_partition_search)
     uint8_t md_dlk_rd;
+
+    // Early deblocking (preset 13 in real time): a thread that has no block to code filters superblock rows that are
+    // coded, from top to bottom. Under enc_dec_sched_mutex.
+    struct DlfBuffers* dlf_bufs; // the 16-bit planes, from the first filtered row to the end of the stage
+    uint16_t           dlf_sbs_coded[DLF_EARLY_MAX_SB_ROWS]; // coded superblocks of each row
+    int                dlf_rows_done; // rows that are filtered
+    bool               dlf_early_busy; // a thread filters a row
+    int dlf_tile_qindex[DLF_EARLY_MAX_TILE_COLS]; // of the last superblock of each tile column that has residual
 } PictureControlSet;
 
 // CDFs of the SB for the rate estimation: those of the picture, shared by the SBs, if they are not adapted
@@ -665,8 +681,9 @@ typedef struct CdefSearchControls {
     uint16_t cand_mask[2];
     // Inter pictures search only no filtering plus the strengths picked by the two nearest references
     bool ref_strength_cands;
-    // 1: search only the strengths with secondary strength 0 (when no reference candidates are used); 0: off
-    bool sec0_only;
+    // Strengths searched when no reference candidates are used. 0: all; 1: those with secondary strength 0;
+    // 2: four luma and two chroma strengths, two of the luma ones with a secondary strength
+    uint8_t sec0_only;
     // 1: highest layer inter pictures search only no filtering + the best strength of each nearest reference (shared
     // by luma and chroma); CDEF off if the references picked no filtering; 0: off
     bool best_ref_fs;

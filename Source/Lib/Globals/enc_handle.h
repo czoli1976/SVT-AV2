@@ -138,4 +138,6 @@ struct _EncHandle {
 };
 
 void set_segments_numbers(SequenceControlSet* scs);
+// Tiles of real-time encoding when the application does not set them, as log2 of the rows and columns
+void svt_aom_get_rtc_tiles(uint32_t width, uint32_t height, uint32_t lp, int32_t* log2_rows, int32_t* log2_cols);
 #endif // enc_handle_h

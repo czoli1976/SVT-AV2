@@ -462,6 +462,9 @@ static void derive_inter_coeff_level(PictureControlSet* pcs) {
 
 // CDEF_FAST_SEARCH_LVL3 strength indices with secondary strength 0 (index = pri_idx * 2 + sec_idx)
 #define CDEF_LVL3_SEC0_MASK ((uint16_t)0x155)
+// Primary / secondary strengths 0/0, 0/2, 2/0, 4/2 for luma and 0/0, 2/0 for chroma
+#define CDEF_LVL3_FEW_LUMA_MASK ((uint16_t)0x27)
+#define CDEF_LVL3_FEW_CHROMA_MASK ((uint16_t)0x5)
 
 // Add the CDEF strengths of the two nearest references to the candidate masks (best_ref_fs: best strength only, shared
 // by luma and chroma). Return false if a reference strength is not part of the search method
@@ -522,10 +525,11 @@ static void set_cdef_cand_masks(PictureControlSet* pcs) {
             return;
         }
     }
-    // No reference candidates: search the strengths with secondary strength 0
+    // No reference candidates: search the strengths with secondary strength 0, or a few of both kinds
     if (cdef_ctrls->sec0_only) {
-        cdef_ctrls->cand_mask[0] = CDEF_LVL3_SEC0_MASK;
-        cdef_ctrls->cand_mask[1] = CDEF_LVL3_SEC0_MASK;
+        const bool few           = cdef_ctrls->sec0_only == 2;
+        cdef_ctrls->cand_mask[0] = few ? CDEF_LVL3_FEW_LUMA_MASK : CDEF_LVL3_SEC0_MASK;
+        cdef_ctrls->cand_mask[1] = few ? CDEF_LVL3_FEW_CHROMA_MASK : CDEF_LVL3_SEC0_MASK;
     }
 }
 

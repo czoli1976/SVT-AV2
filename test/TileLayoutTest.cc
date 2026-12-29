@@ -16,6 +16,10 @@
 #include "avm_compat/av2/common/av2_common_int.h"
 #include "avm_compat/av2/common/entropymode.h"
 #include "avm_compat/av2/common/tile_common.h"
+#include "svt_av2_enc.h"
+extern "C" {
+#include "enc_handle.h"
+}
 
 namespace {
 
@@ -113,6 +117,121 @@ TEST(TileLayoutTest, CommonSizes) {
         EXPECT_EQ(std::vector<int>(t.row_start_sb, t.row_start_sb + t.rows + 1),
                   e.rows)
             << e.height;
+    }
+}
+
+struct RtcTiles {
+    uint32_t width, height;
+    int rows, cols;
+};
+
+// Tiles of real-time encoding when the application sets none
+TEST(RtcTilesTest, SizesAndThreads) {
+    const RtcTiles sizes[] = {
+        // common sizes
+        {180, 320, 2, 1},
+        {320, 180, 1, 2},
+        {270, 480, 2, 2},
+        {360, 640, 2, 2},
+        {640, 360, 2, 2},
+        {480, 640, 2, 2},
+        {540, 960, 2, 2},
+        {960, 540, 2, 2},
+        {720, 1280, 2, 2},
+        {1280, 720, 2, 2},
+        {1080, 1920, 2, 2},
+        {1920, 1080, 2, 2},
+        {3840, 2160, 2, 2},
+        // very small, odd and narrow sizes
+        {64, 64, 1, 1},
+        {160, 90, 1, 1},
+        {255, 255, 1, 1},
+        {256, 256, 2, 2},
+        {255, 256, 2, 1},
+        {256, 255, 1, 2},
+        {642, 362, 2, 2},
+        {363, 641, 2, 2},
+        {64, 2048, 2, 1},
+        {2048, 64, 1, 2},
+    };
+    for (const RtcTiles& s : sizes) {
+        for (uint32_t lp = 1; lp <= 6; lp++) {
+            int32_t rows = -1, cols = -1;
+            svt_aom_get_rtc_tiles(s.width, s.height, lp, &rows, &cols);
+            EXPECT_EQ(1 << rows, lp == 1 ? 1 : s.rows)
+                << s.width << "x" << s.height << " lp " << lp;
+            EXPECT_EQ(1 << cols, lp == 1 ? 1 : s.cols)
+                << s.width << "x" << s.height << " lp " << lp;
+        }
+    }
+}
+
+// The edges move to whole superblocks: the count must stay and no tile may get
+// a side of less than 2 superblocks of 64, the last one can be cut by the edge
+TEST(RtcTilesTest, EdgesOnSuperblocks) {
+    for (int width = 64; width <= 2048; width += 14) {
+        for (int height = 64; height <= 2048; height += 14) {
+            int32_t rows, cols;
+            svt_aom_get_rtc_tiles(width, height, 3, &rows, &cols);
+            const CommonTileParams t = Layout(width, height, 4, 4, cols, rows);
+            ASSERT_EQ(t.cols, 1 << cols) << width << "x" << height;
+            ASSERT_EQ(t.rows, 1 << rows) << width << "x" << height;
+            for (int i = 0; i < t.cols && t.cols > 1; i++) {
+                ASSERT_GE(t.col_start_sb[i + 1] - t.col_start_sb[i], 2)
+                    << width << "x" << height;
+            }
+            for (int i = 0; i < t.rows && t.rows > 1; i++) {
+                ASSERT_GE(t.row_start_sb[i + 1] - t.row_start_sb[i], 2)
+                    << width << "x" << height;
+            }
+        }
+    }
+}
+
+// What the application sets wins, also a single tile
+TEST(RtcTilesTest, OnlyWhenNotSet) {
+    const struct {
+        int rtc, lp, rows, cols, expected_rows, expected_cols;
+    } cases[] = {{1, 3, -1, -1, 1, 1},
+                 {1, 6, -1, -1, 1, 1},
+                 {1, 1, -1, -1, 0, 0},
+                 {0, 3, -1, -1, 0, 0},
+                 {1, 3, 0, 0, 0, 0},
+                 {1, 3, 0, -1, 0, 0},
+                 {1, 3, -1, 0, 0, 0},
+                 {1, 3, 2, -1, 2, 0},
+                 {1, 4, 1, 1, 1, 1}};
+    for (const auto& c : cases) {
+        SvtComponentType* enc = nullptr;
+        SvtAv2EncConfiguration cfg;
+        ASSERT_EQ(svt_av2_enc_init_handle(&enc, &cfg), SVT_ErrorNone);
+        EXPECT_EQ(cfg.tile_rows, -1);
+        EXPECT_EQ(cfg.tile_columns, -1);
+        cfg.source_width = 1280;
+        cfg.source_height = 720;
+        cfg.encoder_bit_depth = 8;
+        cfg.enc_mode = 11;
+        cfg.pred_structure = LOW_DELAY;
+        cfg.rate_control_mode = SVT_AV2_RC_MODE_CBR;
+        cfg.target_bit_rate = 1000000;
+        cfg.hierarchical_levels = 0;
+        cfg.rtc = c.rtc;
+        cfg.level_of_parallelism = c.lp;
+        cfg.tile_rows = c.rows;
+        cfg.tile_columns = c.cols;
+        // The second time the encoder must not take its own choice for a
+        // setting
+        for (int i = 0; i < 2; i++) {
+            ASSERT_EQ(svt_av2_enc_set_parameter(enc, &cfg), SVT_ErrorNone);
+            const SvtAv2EncConfiguration& used =
+                static_cast<EncHandle*>(enc->p_component_private)
+                    ->scs_instance->scs->static_config;
+            EXPECT_EQ(used.tile_rows, c.expected_rows)
+                << "rtc " << c.rtc << " lp " << c.lp << " rows " << c.rows;
+            EXPECT_EQ(used.tile_columns, c.expected_cols)
+                << "rtc " << c.rtc << " lp " << c.lp << " cols " << c.cols;
+        }
+        svt_av2_enc_deinit_handle(enc);
     }
 }
 

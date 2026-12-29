@@ -21,6 +21,7 @@ target_sources(
   PUBLIC av2_highbd_convolve_neon.c
   PUBLIC av2_highbd_convolve8_neon.c
   PUBLIC av2_highbd_cwp_convolve_neon.c
+  PUBLIC av2_highbd_loopfilter_neon.c
   PUBLIC av2_hybrid_fwd_txfm_neon.c
   PUBLIC av2_smooth_pred_neon.c
   PUBLIC av2_intra_ibp_neon.c

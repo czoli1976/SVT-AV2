@@ -37,6 +37,7 @@ typedef struct EncDecContext {
     Fifo*                enc_dec_feedback_fifo_ptr;
     Fifo*                picture_demux_output_fifo_ptr; // to picture-manager
     ModeDecisionContext* md_ctx;
+    struct macroblockd*  dlf_xd; // for early deblocking
     const BlockGeom*     blk_geom;
     // Coding Unit Workspace---------------------------
     PictureBufferDesc* input_samples;

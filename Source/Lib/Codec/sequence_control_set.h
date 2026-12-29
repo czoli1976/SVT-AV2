@@ -133,6 +133,9 @@ typedef struct SequenceControlSet {
     uint32_t picture_analysis_number_of_regions_per_width;
     uint32_t picture_analysis_number_of_regions_per_height;
 
+    /*!< The application did not set the tiles */
+    bool tiles_not_set;
+
     /*!< Tile group counts */
     uint8_t tile_group_col_count_array;
     uint8_t tile_group_row_count_array;

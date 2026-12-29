@@ -27,7 +27,13 @@ typedef struct DlfContext {
     Fifo* dlf_output_fifo_ptr;
     // Per-thread DLF block context (MACROBLOCKD), allocated once in the ctor.
     struct macroblockd* dlf_xd;
+    // Deblocking on the CDEF threads: posted by each task that is done, and the picture of the tasks
+    Handle                task_done;
+    struct ObjectWrapper* pcs_wrapper;
 } DlfContext;
+
+// DlfResults.segment_index of a deblocking task for the CDEF threads
+#define DLF_FILTER_TASK (UINT32_MAX - 1)
 
 /**************************************
  * Extern Function Declarations
