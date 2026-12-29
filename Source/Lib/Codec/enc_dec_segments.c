@@ -17,7 +17,7 @@
 static void enc_dec_segments_dctor(Ptr p) {
     EncDecSegments* obj = (EncDecSegments*)p;
     uint32_t        row_index;
-    for (row_index = 0; row_index < obj->segment_max_row_count; ++row_index) {
+    for (row_index = 0; obj->row_array && row_index < obj->segment_max_row_count; ++row_index) {
         SVT_DESTROY_MUTEX(obj->row_array[row_index].assignment_mutex);
     }
     SVT_DESTROY_MUTEX(obj->dep_map.update_mutex);

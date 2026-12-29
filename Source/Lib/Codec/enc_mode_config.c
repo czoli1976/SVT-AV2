@@ -7989,6 +7989,9 @@ void svt_aom_sig_deriv_mode_decision_config_rtc(SequenceControlSet* scs, Picture
         if (!dlf_level && dlf_enc_mode >= ENC_M13) {
             dlf_level = 4;
         }
+#if SHUT_DLF
+        dlf_level = 0;
+#endif
     }
     svt_aom_set_dlf_controls(pcs->ppcs, dlf_level);
 }

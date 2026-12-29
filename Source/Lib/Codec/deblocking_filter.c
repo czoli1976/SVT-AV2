@@ -115,6 +115,9 @@ static int dlf_sb_row_line(const AV2_COMMON* cm, int sb_row, int pli) {
 static bool dlf_take_buffers(PictureControlSet* pcs) {
     EncodeContext* enc_ctx = pcs->scs->enc_ctx;
     AV2_COMMON*    cm      = pcs->ppcs->av2_cm;
+    if (svt_av2_dlf_early_mode == 4) { // test
+        return false;
+    }
     if (!pcs->dlf_bufs) {
         svt_block_on_mutex(enc_ctx->dlf_bufs_mutex);
         pcs->dlf_bufs = enc_ctx->dlf_bufs;
