@@ -4801,7 +4801,8 @@ static void downsample_2d_nv12_uv_c_skipall(const uint8_t* input_uv, uint32_t in
 from the sample application to the library buffers
 ************************************************/
 static SvtErrorType downsample_copy_frame_buffer(SequenceControlSet* scs, uint8_t* destination,
-                                                 uint8_t* destination_y8b, uint8_t* source, int pass) {
+                                                 uint8_t* destination_y8b, uint8_t* source, int pass,
+                                                 SvtInputLayout layout) {
     SvtErrorType return_error = SVT_ErrorNone;
 
     PictureBufferDesc* input_pic             = (PictureBufferDesc*)destination;
@@ -4826,7 +4827,7 @@ static SvtErrorType downsample_copy_frame_buffer(SequenceControlSet* scs, uint8_
                                 2);
 
         if (pass != ENCODE_FIRST_PASS) {
-            if (scs->static_config.input_layout == SVT_INPUT_LAYOUT_NV12) {
+            if (layout == SVT_INPUT_LAYOUT_NV12) {
                 downsample_2d_nv12_uv_c_skipall(input_ptr->cb,
                                                 input_ptr->cb_stride,
                                                 chroma_width << 1,
@@ -4835,6 +4836,16 @@ static SvtErrorType downsample_copy_frame_buffer(SequenceControlSet* scs, uint8_
                                                 input_pic->u_stride,
                                                 input_pic->v_buffer,
                                                 input_pic->v_stride,
+                                                2);
+            } else if (layout == SVT_INPUT_LAYOUT_NV21) {
+                downsample_2d_nv12_uv_c_skipall(input_ptr->cb,
+                                                input_ptr->cb_stride,
+                                                chroma_width << 1,
+                                                chroma_height << 1,
+                                                input_pic->v_buffer,
+                                                input_pic->v_stride,
+                                                input_pic->u_buffer,
+                                                input_pic->u_stride,
                                                 2);
             } else {
                 downsample_2d_c_skipall(input_ptr->cb,
@@ -4908,7 +4919,7 @@ from the sample application to the library buffers
 */
 
 static SvtErrorType copy_frame_buffer(SequenceControlSet* scs, uint8_t* destination, uint8_t* destination_y8b,
-                                      uint8_t* source, int pass) {
+                                      uint8_t* source, int pass, SvtInputLayout layout) {
     SvtErrorType return_error = SVT_ErrorNone;
 
     PictureBufferDesc* input_pic             = (PictureBufferDesc*)destination;
@@ -4930,13 +4941,22 @@ static SvtErrorType copy_frame_buffer(SequenceControlSet* scs, uint8_t* destinat
                               input_pic->y_stride,
                               luma_height,
                               luma_width);
-        if (scs->static_config.input_layout == SVT_INPUT_LAYOUT_NV12) {
+        if (layout == SVT_INPUT_LAYOUT_NV12) {
             svt_av2_deinterleave_uv_8bit(input_ptr->cb,
                                          input_ptr->cb_stride,
                                          input_pic->u_buffer,
                                          input_pic->u_stride,
                                          input_pic->v_buffer,
                                          input_pic->v_stride,
+                                         chroma_height,
+                                         chroma_width);
+        } else if (layout == SVT_INPUT_LAYOUT_NV21) {
+            svt_av2_deinterleave_uv_8bit(input_ptr->cb,
+                                         input_ptr->cb_stride,
+                                         input_pic->v_buffer,
+                                         input_pic->v_stride,
+                                         input_pic->u_buffer,
+                                         input_pic->u_stride,
                                          chroma_height,
                                          chroma_width);
         } else {
@@ -5097,7 +5117,7 @@ static void memset_input_buffer(SequenceControlSet* scs, SvtBufferHeaderType* ds
     // Copy the higher level structure
     dst->n_alloc_len  = src->n_alloc_len;
     dst->n_filled_len = src->n_filled_len;
-    dst->flags        = src->flags;
+    dst->flags        = src->flags & ~SVT_BUFFERFLAG_INPUT_LAYOUT_MASK;
     dst->pts          = src->pts;
     dst->n_tick_count = src->n_tick_count;
     dst->size         = src->size;
@@ -5138,11 +5158,11 @@ static void memset_input_buffer(SequenceControlSet* scs, SvtBufferHeaderType* ds
 from the sample application to the library buffers
 */
 static void copy_input_buffer(SequenceControlSet* scs, SvtBufferHeaderType* dst, SvtBufferHeaderType* dst_y8b,
-                              SvtBufferHeaderType* src, int pass) {
+                              SvtBufferHeaderType* src, int pass, SvtInputLayout layout) {
     // Copy the higher level structure
     dst->n_alloc_len  = src->n_alloc_len;
     dst->n_filled_len = src->n_filled_len;
-    dst->flags        = src->flags;
+    dst->flags        = src->flags & ~SVT_BUFFERFLAG_INPUT_LAYOUT_MASK;
     dst->pts          = src->pts;
     dst->n_tick_count = src->n_tick_count;
     dst->size         = src->size;
@@ -5152,13 +5172,13 @@ static void copy_input_buffer(SequenceControlSet* scs, SvtBufferHeaderType* dst,
     if (scs->first_pass_downsample) {
         // Copy the picture buffer
         if (src->p_buffer != NULL) {
-            downsample_copy_frame_buffer(scs, dst->p_buffer, dst_y8b->p_buffer, src->p_buffer, pass);
+            downsample_copy_frame_buffer(scs, dst->p_buffer, dst_y8b->p_buffer, src->p_buffer, pass, layout);
         }
     } else if (pass != ENCODE_FIRST_PASS) {
         // Bypass copy for the unecessary picture in IPPP pass
         // Copy the picture buffer
         if (src->p_buffer != NULL) {
-            copy_frame_buffer(scs, dst->p_buffer, dst_y8b->p_buffer, src->p_buffer, pass);
+            copy_frame_buffer(scs, dst->p_buffer, dst_y8b->p_buffer, src->p_buffer, pass, layout);
             // Copy the metadata array
             if (svt_aom_copy_metadata_buffer(dst, src->metadata) != SVT_ErrorNone) {
                 dst->metadata = NULL;
@@ -5310,25 +5330,44 @@ static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferH
     SvtBufferHeaderType  eos_hdr;
 
     SequenceControlSet* scs = enc_handle_ptr->scs_instance->scs;
-    // A picture has its planes (luma, cb, cr for planar; luma and interleaved cb for NV12),
+    // A picture has its planes (luma, cb, cr for planar; luma and interleaved cb for NV12/NV21),
     // and only an EOS comes without a picture. Nothing but an EOS follows the EOS.
-    const SvtIOFormat* const app_pic = (const SvtIOFormat*)p_buffer->p_buffer;
-    const bool               is_eos  = (p_buffer->flags & SVT_BUFFERFLAG_EOS) != 0;
-    const bool               is_nv12 = scs->static_config.input_layout == SVT_INPUT_LAYOUT_NV12;
-    if (app_pic ? (!app_pic->luma || !app_pic->cb || (!is_nv12 && !app_pic->cr)) : !is_eos) {
-        SVT_ERROR(is_nv12
-                      ? "svt_av2_enc_send_picture() needs the luma and interleaved cb/cr planes of the NV12 picture\n"
+    const SvtIOFormat* const app_pic      = (const SvtIOFormat*)p_buffer->p_buffer;
+    const bool               is_eos       = (p_buffer->flags & SVT_BUFFERFLAG_EOS) != 0;
+    const uint32_t           layout_flags = p_buffer->flags & SVT_BUFFERFLAG_INPUT_LAYOUT_MASK;
+    if (layout_flags & (layout_flags - 1u)) {
+        SVT_ERROR("svt_av2_enc_send_picture() received conflicting input layout flags (0x%x)\n", layout_flags);
+        return SVT_ErrorBadParameter;
+    }
+    SvtInputLayout frame_layout = scs->static_config.input_layout;
+    if (layout_flags == SVT_BUFFERFLAG_INPUT_PLANAR) {
+        frame_layout = SVT_INPUT_LAYOUT_PLANAR;
+    } else if (layout_flags == SVT_BUFFERFLAG_INPUT_NV12) {
+        frame_layout = SVT_INPUT_LAYOUT_NV12;
+    } else if (layout_flags == SVT_BUFFERFLAG_INPUT_NV21) {
+        frame_layout = SVT_INPUT_LAYOUT_NV21;
+    }
+    const bool is_biplanar = frame_layout == SVT_INPUT_LAYOUT_NV12 || frame_layout == SVT_INPUT_LAYOUT_NV21;
+    if (app_pic && is_biplanar &&
+        (scs->static_config.encoder_color_format != SVT_YUV420 ||
+         scs->static_config.encoder_bit_depth != SVT_EIGHT_BIT)) {
+        SVT_ERROR("NV12/NV21 input layout is only supported with 8-bit 4:2:0 encoding\n");
+        return SVT_ErrorBadParameter;
+    }
+    if (app_pic ? (!app_pic->luma || !app_pic->cb || (!is_biplanar && !app_pic->cr)) : !is_eos) {
+        SVT_ERROR(is_biplanar
+                      ? "svt_av2_enc_send_picture() needs the luma and interleaved chroma planes of the NV12/NV21 picture\n"
                       : "svt_av2_enc_send_picture() needs the luma, cb and cr planes of the picture\n");
         return SVT_ErrorBadParameter;
     }
-    if (app_pic && is_nv12) {
-        const uint8_t  ss_x    = get_chroma_ssx(scs->static_config.encoder_color_format);
+    if (app_pic && is_biplanar) {
+        const uint8_t  ss_x     = get_chroma_ssx(scs->static_config.encoder_color_format);
         const uint32_t ds_shift = scs->first_pass_downsample ? 1u : 0u;
-        const uint32_t luma_w  = (scs->max_input_luma_width - scs->max_input_pad_right) << ds_shift;
-        const uint32_t uv_w    = (((scs->max_input_luma_width - scs->max_input_pad_right) + ss_x) >> ss_x)
+        const uint32_t luma_w   = (scs->max_input_luma_width - scs->max_input_pad_right) << ds_shift;
+        const uint32_t uv_w     = (((scs->max_input_luma_width - scs->max_input_pad_right) + ss_x) >> ss_x)
             << (ds_shift + 1u);
         if (app_pic->y_stride < luma_w || app_pic->cb_stride < uv_w) {
-            SVT_ERROR("NV12 input strides too small: y_stride=%u (need >= %u), cb_stride=%u (need >= %u)\n",
+            SVT_ERROR("NV12/NV21 input strides too small: y_stride=%u (need >= %u), cb_stride=%u (need >= %u)\n",
                       app_pic->y_stride,
                       luma_w,
                       app_pic->cb_stride,
@@ -5456,7 +5495,7 @@ static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferH
         SVT_ERROR("The input buffer holds %u bytes and a picture needs %zu\n", app_hdr->n_filled_len, read_size);
         return_val = SVT_ErrorBadParameter;
     } else {
-        copy_input_buffer(scs, lib_reg_hdr, lib_y8b_hdr, app_hdr, 0);
+        copy_input_buffer(scs, lib_reg_hdr, lib_y8b_hdr, app_hdr, 0, frame_layout);
     }
 
     //Take a new App-RessCoord command

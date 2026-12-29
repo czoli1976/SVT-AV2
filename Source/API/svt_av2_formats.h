@@ -112,7 +112,8 @@ typedef enum SvtColorFormat { SVT_YUV400, SVT_YUV420, SVT_YUV422, SVT_YUV444 } S
 /*!\brief Input picture memory layout for svt_av2_enc_send_picture() */
 typedef enum SvtInputLayout {
     SVT_INPUT_LAYOUT_PLANAR = 0, /**< Separate Y, Cb, Cr planes (I420 / YUV422p / YUV444p). */
-    SVT_INPUT_LAYOUT_NV12   = 1, /**< Bi-planar 8-bit 4:2:0: Y in luma, interleaved Cb/Cr in cb (cr unused). */
+    SVT_INPUT_LAYOUT_NV12   = 1, /**< Bi-planar 8-bit 4:2:0: Y in luma, interleaved U/V in cb (cr unused). */
+    SVT_INPUT_LAYOUT_NV21   = 2, /**< Bi-planar 8-bit 4:2:0: Y in luma, interleaved V/U in cb (cr unused). */
 } SvtInputLayout;
 
 /*!\brief List of chroma sample positions */

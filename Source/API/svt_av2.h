@@ -150,12 +150,13 @@ typedef enum SvtAv2SeqProfile {
 // For planar inputs (SVT_INPUT_LAYOUT_PLANAR), luma, cb, and cr point to the three
 // picture planes with strides y_stride, cb_stride, and cr_stride (in samples for 10-bit
 // packed inputs, bytes for 8-bit).
-// For NV12 inputs (SVT_INPUT_LAYOUT_NV12, 8-bit 4:2:0 only), luma points to the Y plane
-// (y_stride bytes/row), cb points to the interleaved UV plane (U0, V0, U1, V1, ...,
-// cb_stride bytes/row, at least 2 * chroma_width), and cr / cr_stride are unused.
+// For bi-planar 8-bit 4:2:0 inputs (SVT_INPUT_LAYOUT_NV12 or SVT_INPUT_LAYOUT_NV21),
+// luma points to the Y plane (y_stride bytes/row), cb points to the interleaved chroma
+// plane (U0, V0, U1, V1, ... for NV12; V0, U0, V1, U1, ... for NV21; cb_stride bytes/row,
+// at least 2 * chroma_width), and cr / cr_stride are unused.
 typedef struct SvtIOFormat //former EbSvtEncInput
 {
-    // Hosts 8 bit or 16 bit input YUV420p / YUV420p10le, or 8-bit NV12 (luma + interleaved cb)
+    // Hosts 8 bit or 16 bit planar input, or 8-bit bi-planar NV12/NV21 (luma + interleaved cb)
     uint8_t* luma;
     uint8_t* cb;
     uint8_t* cr;

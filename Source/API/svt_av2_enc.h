@@ -76,12 +76,16 @@ typedef enum ATTRIBUTE_PACKED {
 #if USE_IMPLICIT_OUTPUT
 #define SVT_BUFFERFLAG_IMPLICIT_FRAME \
     0x00000010 // signals that an implicit output frame would be output (similar to show existing, but nothing is sent in bitstream)
-#define SVT_BUFFERFLAG_ERROR_MASK \
-    0xFFFFFFE0 // mask for signalling error assuming top flags fit in 5 bits. To be changed, if more flags are added.
-#else
-#define SVT_BUFFERFLAG_ERROR_MASK \
-    0xFFFFFFF0 // mask for signalling error assuming top flags fit in 4 bits. To be changed, if more flags are added.
 #endif
+// Input-only per-frame layout overrides for svt_av2_enc_send_picture() (stripped before entering the pipeline).
+// Overrides config.input_layout for that frame; NV12/NV21 require 8-bit 4:2:0.
+#define SVT_BUFFERFLAG_INPUT_PLANAR 0x00000020
+#define SVT_BUFFERFLAG_INPUT_NV12 0x00000040
+#define SVT_BUFFERFLAG_INPUT_NV21 0x00000080
+#define SVT_BUFFERFLAG_INPUT_LAYOUT_MASK \
+    (SVT_BUFFERFLAG_INPUT_PLANAR | SVT_BUFFERFLAG_INPUT_NV12 | SVT_BUFFERFLAG_INPUT_NV21)
+#define SVT_BUFFERFLAG_ERROR_MASK \
+    0xFFFFFF00 // mask for signalling error assuming flags fit in 8 bits. To be changed, if more flags are added.
 
 /*
  * Struct for storing content light level information
@@ -1026,10 +1030,12 @@ typedef struct SvtAv2EncConfiguration {
     int8_t multiview_dep_qindex_offset;
 
     /**
-     * @brief Memory layout of input frames passed to svt_av2_enc_send_picture().
+     * @brief Default memory layout of input frames passed to svt_av2_enc_send_picture().
      * SVT_INPUT_LAYOUT_PLANAR (0): separate luma, cb, cr planes.
      * SVT_INPUT_LAYOUT_NV12 (1): 8-bit 4:2:0 bi-planar (luma + interleaved UV in cb; cr unused).
-     * Requires encoder_color_format == SVT_YUV420 and encoder_bit_depth == 8.
+     * SVT_INPUT_LAYOUT_NV21 (2): 8-bit 4:2:0 bi-planar (luma + interleaved VU in cb; cr unused).
+     * May be overridden per frame via SVT_BUFFERFLAG_INPUT_{PLANAR,NV12,NV21}.
+     * NV12/NV21 require encoder_color_format == SVT_YUV420 and encoder_bit_depth == 8.
      * Default is SVT_INPUT_LAYOUT_PLANAR. */
     SvtInputLayout input_layout;
 
