@@ -185,8 +185,11 @@ SVT-AV2 parallelizes at three levels:
   depends on its left, top and top-right neighbors (Figure 1).
 - **Tiles.** Entropy coding runs one task per tile. From `--lp 2`, mode
   decision has a separate wave in each tile. A thread that needs work takes it
-  from the tile with the most superblocks left (`assign_tile_group_segments()`
-  in `enc_dec_process.c`).
+  from the tile with the most superblocks left. In real time (`--rtc 1`) from
+  preset 13, it takes the ready segment that starts the longest chain of segments
+  that wait for each other, in any tile. The length of a chain comes from the
+  coding times of the picture before. The order does not change the output
+  (`assign_tile_group_segments()` in `enc_dec_process.c`).
 
 ![image5](./img/image5.png)
 

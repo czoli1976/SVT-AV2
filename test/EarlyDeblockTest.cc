@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -126,6 +127,21 @@ TEST_P(EarlyDeblockTest, SameStream) {
             EXPECT_EQ(never, encode(w, h, rows, cols, lp, kbps, mode))
                 << "mode " << mode << " at " << kbps << " kbps";
         }
+    }
+}
+
+// Without memory for the filter the pictures are coded without deblocking. No
+// call waits forever. A large picture is not filtered early.
+TEST(EarlyDeblockMemoryTest, NoBuffers) {
+    for (const auto& size : {std::pair<int, int>{360, 640}, {720, 1280}}) {
+        const std::vector<uint8_t> filtered =
+            encode(size.first, size.second, 1, 1, 3, 500, 0);
+        const std::vector<uint8_t> one_thread =
+            encode(size.first, size.second, 1, 1, 1, 500, 4);
+        ASSERT_GT(one_thread.size(), 100u);
+        EXPECT_NE(filtered, one_thread);
+        EXPECT_EQ(one_thread,
+                  encode(size.first, size.second, 1, 1, 3, 500, 4));
     }
 }
 

@@ -140,15 +140,18 @@ SvtErrorType svt_aom_dlf_kernel_iter(void* context) {
     bool is_16bit        = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
     bool dlf_enable_flag = (bool)pcs->ppcs->dlf_ctrls.enabled;
 
+    // Build the per-picture 16-bit DLF shadows once here (single-threaded), used by the
+    // search + apply below, then released.
+    if (dlf_enable_flag && svt_aom_dlf_build_shadows(scs, pcs) != SVT_ErrorNone) {
+        // An error here would leave the picture in this stage, and the application would wait for it forever. No row was
+        // filtered early, as that needs the same buffers.
+        SVT_WARN("No memory to deblock picture %llu: it is coded without deblocking\n",
+                 (unsigned long long)ppcs->picture_number);
+        dlf_enable_flag = false;
+    }
+
     // AV2 deblocking: RD-search the frame params into cm->lf, then apply (DLF -> CDEF).
     if (dlf_enable_flag) {
-        // Build the per-picture 16-bit DLF shadows once here (single-threaded), used by the
-        // search + apply below, then released.
-        const SvtErrorType buffer_error = svt_aom_dlf_build_shadows(scs, pcs);
-        if (buffer_error != SVT_ErrorNone) {
-            svt_release_object(enc_dec_results_wrapper);
-            return buffer_error;
-        }
         svt_av2_dlf_search(pcs, context_ptr->dlf_xd);
         context_ptr->pcs_wrapper = enc_dec_results->pcs_wrapper;
         const bool threaded      = scs->static_config.rtc && pcs->enc_mode >= ENC_M13 && scs->lp > 1 &&
