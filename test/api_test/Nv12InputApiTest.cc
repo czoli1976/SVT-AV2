@@ -110,13 +110,14 @@ static void encode_clip(uint32_t width, uint32_t height, uint32_t frames,
         SvtIOFormat pic{};
         pic.luma = y_buf.data();
         pic.y_stride = y_stride;
-        if (layout == SVT_INPUT_LAYOUT_NV12) {
+        if (layout == SVT_INPUT_LAYOUT_NV12 || layout == SVT_INPUT_LAYOUT_NV21) {
+            const bool swap_uv = (layout == SVT_INPUT_LAYOUT_NV21);
             for (uint32_t row = 0; row < ch; ++row) {
                 for (uint32_t col = 0; col < cw; ++col) {
                     const size_t src = static_cast<size_t>(row) * cw + col;
                     const size_t dst = static_cast<size_t>(row) * uv_stride + col * 2;
-                    uv_buf[dst] = u_tight[src];
-                    uv_buf[dst + 1] = v_tight[src];
+                    uv_buf[dst] = swap_uv ? v_tight[src] : u_tight[src];
+                    uv_buf[dst + 1] = swap_uv ? u_tight[src] : v_tight[src];
                 }
             }
             pic.cb = uv_buf.data();
@@ -178,25 +179,137 @@ static void encode_clip(uint32_t width, uint32_t height, uint32_t frames,
 
 TEST(Nv12InputApiTest, BitExactMatchWithPlanarInRtcMode) {
     for (int8_t preset : {int8_t{12}, int8_t{13}}) {
-        EncodedStream planar, nv12;
+        EncodedStream planar, nv12, nv21;
         ASSERT_NO_FATAL_FAILURE(encode_clip(
             320, 180, 12, preset, /*rtc=*/true, SVT_INPUT_LAYOUT_PLANAR, 0, 0, &planar));
         ASSERT_NO_FATAL_FAILURE(encode_clip(
             320, 180, 12, preset, /*rtc=*/true, SVT_INPUT_LAYOUT_NV12, 32, 24, &nv12));
+        ASSERT_NO_FATAL_FAILURE(encode_clip(
+            320, 180, 12, preset, /*rtc=*/true, SVT_INPUT_LAYOUT_NV21, 16, 20, &nv21));
         ASSERT_EQ(12u, planar.packets.size());
-        EXPECT_EQ(planar.packets, nv12.packets) << "preset " << static_cast<int>(preset);
+        EXPECT_EQ(planar.packets, nv12.packets) << "NV12 preset " << static_cast<int>(preset);
+        EXPECT_EQ(planar.packets, nv21.packets) << "NV21 preset " << static_cast<int>(preset);
     }
 }
 
 TEST(Nv12InputApiTest, BitExactMatchWithPlanarUnalignedDimensions) {
     // 178x102 exercises chroma width 89 (not a multiple of 16 or 32) and padded strides.
-    EncodedStream planar, nv12;
+    EncodedStream planar, nv12, nv21;
     ASSERT_NO_FATAL_FAILURE(encode_clip(
         178, 102, 8, /*preset=*/5, /*rtc=*/false, SVT_INPUT_LAYOUT_PLANAR, 14, 11, &planar));
     ASSERT_NO_FATAL_FAILURE(encode_clip(
         178, 102, 8, /*preset=*/5, /*rtc=*/false, SVT_INPUT_LAYOUT_NV12, 22, 19, &nv12));
+    ASSERT_NO_FATAL_FAILURE(encode_clip(
+        178, 102, 8, /*preset=*/5, /*rtc=*/false, SVT_INPUT_LAYOUT_NV21, 18, 15, &nv21));
     ASSERT_FALSE(planar.packets.empty());
     EXPECT_EQ(planar.packets, nv12.packets);
+    EXPECT_EQ(planar.packets, nv21.packets);
+}
+
+TEST(Nv12InputApiTest, PerFrameMixedPlanarNv12Nv21BitExactMatch) {
+    const uint32_t width = 320;
+    const uint32_t height = 180;
+    const uint32_t frames = 12;
+    const uint32_t cw = width / 2;
+    const uint32_t ch = height / 2;
+
+    EncodedStream expected_planar;
+    ASSERT_NO_FATAL_FAILURE(encode_clip(
+        width, height, frames, /*preset=*/13, /*rtc=*/true, SVT_INPUT_LAYOUT_PLANAR, 0, 0, &expected_planar));
+
+    SvtComponentType *handle = nullptr;
+    SvtAv2EncConfiguration config{};
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_init_handle(&handle, &config));
+    config.source_width = width;
+    config.source_height = height;
+    config.frame_rate_numerator = 30;
+    config.frame_rate_denominator = 1;
+    config.encoder_bit_depth = SVT_EIGHT_BIT;
+    config.encoder_color_format = SVT_YUV420;
+    // Leave default config.input_layout = SVT_INPUT_LAYOUT_PLANAR and override per frame.
+    config.enc_mode = 13;
+    config.rtc = true;
+    config.pred_structure = LOW_DELAY;
+    config.rate_control_mode = SVT_AV2_RC_MODE_CBR;
+    config.target_bit_rate = 300000;
+    config.intra_period_length = -1;
+    config.level_of_parallelism = 2;
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_set_parameter(handle, &config));
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_init(handle));
+
+    std::vector<std::vector<uint8_t>> mixed_packets;
+    std::vector<uint8_t> y, u, v;
+    const uint32_t uv_stride = cw * 2 + 16;
+    std::vector<uint8_t> uv(static_cast<size_t>(uv_stride) * ch, 0xAB);
+
+    for (uint32_t n = 0; n < frames; ++n) {
+        fill_synthetic_yuv(width, height, n, &y, &u, &v);
+        SvtIOFormat pic{};
+        pic.luma = y.data();
+        pic.y_stride = width;
+
+        SvtBufferHeaderType input{};
+        input.size = sizeof(input);
+        input.p_buffer = reinterpret_cast<uint8_t *>(&pic);
+        input.n_filled_len = width * height + 2 * cw * ch;
+        input.pts = n;
+        input.pic_type = SVT_AV2_INVALID_PICTURE;
+
+        const uint32_t mode = n % 3;
+        if (mode == 0) {
+            pic.cb = u.data();
+            pic.cr = v.data();
+            pic.cb_stride = cw;
+            pic.cr_stride = cw;
+            input.flags = SVT_BUFFERFLAG_INPUT_PLANAR;
+        } else {
+            const bool nv21 = (mode == 2);
+            for (uint32_t row = 0; row < ch; ++row) {
+                for (uint32_t col = 0; col < cw; ++col) {
+                    const size_t src = static_cast<size_t>(row) * cw + col;
+                    const size_t dst = static_cast<size_t>(row) * uv_stride + col * 2;
+                    uv[dst] = nv21 ? v[src] : u[src];
+                    uv[dst + 1] = nv21 ? u[src] : v[src];
+                }
+            }
+            pic.cb = uv.data();
+            pic.cb_stride = uv_stride;
+            pic.cr = nullptr;
+            input.flags = nv21 ? SVT_BUFFERFLAG_INPUT_NV21 : SVT_BUFFERFLAG_INPUT_NV12;
+        }
+
+        // Conflicting per-frame layout flags must be rejected without disturbing the stream.
+        if (n == 1) {
+            SvtBufferHeaderType bad = input;
+            bad.flags = SVT_BUFFERFLAG_INPUT_NV12 | SVT_BUFFERFLAG_INPUT_NV21;
+            EXPECT_EQ(SVT_ErrorBadParameter, svt_av2_enc_send_picture(handle, &bad));
+        }
+
+        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &input));
+        SvtBufferHeaderType *packet = nullptr;
+        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 0));
+        ASSERT_NE(nullptr, packet);
+        EXPECT_EQ(0u, packet->flags & SVT_BUFFERFLAG_INPUT_LAYOUT_MASK);
+        mixed_packets.emplace_back(packet->p_buffer, packet->p_buffer + packet->n_filled_len);
+        svt_av2_enc_release_out_buffer(&packet);
+    }
+
+    SvtBufferHeaderType eos{};
+    eos.size = sizeof(eos);
+    eos.flags = SVT_BUFFERFLAG_EOS;
+    eos.pic_type = SVT_AV2_INVALID_PICTURE;
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &eos));
+    for (bool done = false; !done;) {
+        SvtBufferHeaderType *packet = nullptr;
+        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 1));
+        ASSERT_NE(nullptr, packet);
+        done = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
+        svt_av2_enc_release_out_buffer(&packet);
+    }
+
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit(handle));
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
+    EXPECT_EQ(expected_planar.packets, mixed_packets);
 }
 
 TEST(Nv12InputApiTest, RejectsUnsupportedConfigurations) {
@@ -231,7 +344,7 @@ TEST(Nv12InputApiTest, RejectsUnsupportedConfigurations) {
               }));
     // Invalid enum value rejected
     EXPECT_EQ(SVT_ErrorBadParameter, try_config([](SvtAv2EncConfiguration *c) {
-                  c->input_layout = static_cast<SvtInputLayout>(2);
+                  c->input_layout = static_cast<SvtInputLayout>(3);
               }));
 }
 
@@ -243,9 +356,11 @@ TEST(Nv12InputApiTest, ParseParameterAndStrideValidation) {
 
     EXPECT_EQ(SVT_ErrorNone, svt_av2_enc_parse_parameter(&config, "input-layout", "nv12"));
     EXPECT_EQ(SVT_INPUT_LAYOUT_NV12, config.input_layout);
+    EXPECT_EQ(SVT_ErrorNone, svt_av2_enc_parse_parameter(&config, "input-layout", "nv21"));
+    EXPECT_EQ(SVT_INPUT_LAYOUT_NV21, config.input_layout);
     EXPECT_EQ(SVT_ErrorNone, svt_av2_enc_parse_parameter(&config, "input-layout", "planar"));
     EXPECT_EQ(SVT_INPUT_LAYOUT_PLANAR, config.input_layout);
-    EXPECT_EQ(SVT_ErrorBadParameter, svt_av2_enc_parse_parameter(&config, "input-layout", "nv21"));
+    EXPECT_EQ(SVT_ErrorBadParameter, svt_av2_enc_parse_parameter(&config, "input-layout", "rgb24"));
 
     config.source_width = 128;
     config.source_height = 128;

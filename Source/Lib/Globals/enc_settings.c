@@ -472,16 +472,19 @@ SvtErrorType svt_av2_verify_settings(SequenceControlSet* scs) {
         return_error = SVT_ErrorBadParameter;
     }
 
-    if (config->input_layout != SVT_INPUT_LAYOUT_PLANAR && config->input_layout != SVT_INPUT_LAYOUT_NV12) {
-        SVT_ERROR("Invalid input_layout. Must be SVT_INPUT_LAYOUT_PLANAR (0) or SVT_INPUT_LAYOUT_NV12 (1)\n");
+    if (config->input_layout != SVT_INPUT_LAYOUT_PLANAR && config->input_layout != SVT_INPUT_LAYOUT_NV12 &&
+        config->input_layout != SVT_INPUT_LAYOUT_NV21) {
+        SVT_ERROR(
+            "Invalid input_layout. Must be SVT_INPUT_LAYOUT_PLANAR (0), SVT_INPUT_LAYOUT_NV12 (1) or "
+            "SVT_INPUT_LAYOUT_NV21 (2)\n");
         return_error = SVT_ErrorBadParameter;
-    } else if (config->input_layout == SVT_INPUT_LAYOUT_NV12) {
+    } else if (config->input_layout == SVT_INPUT_LAYOUT_NV12 || config->input_layout == SVT_INPUT_LAYOUT_NV21) {
         if (config->encoder_color_format != SVT_YUV420) {
-            SVT_ERROR("NV12 input layout is only supported with 4:2:0 color format\n");
+            SVT_ERROR("NV12/NV21 input layout is only supported with 4:2:0 color format\n");
             return_error = SVT_ErrorBadParameter;
         }
         if (config->encoder_bit_depth != SVT_EIGHT_BIT) {
-            SVT_ERROR("NV12 input layout is only supported with 8-bit encoding\n");
+            SVT_ERROR("NV12/NV21 input layout is only supported with 8-bit encoding\n");
             return_error = SVT_ErrorBadParameter;
         }
     }
@@ -1284,7 +1287,9 @@ void svt_av2_print_lib_params(SequenceControlSet* scs) {
                 : config->encoder_color_format == SVT_YUV422 ? "YUV422"
                 : config->encoder_color_format == SVT_YUV444 ? "YUV444"
                                                              : "Unknown color format",
-            config->input_layout == SVT_INPUT_LAYOUT_NV12 ? " (NV12)" : "");
+            config->input_layout == SVT_INPUT_LAYOUT_NV12       ? " (NV12)"
+                : config->input_layout == SVT_INPUT_LAYOUT_NV21 ? " (NV21)"
+                                                                : "");
 
         SVT_INFO("SVT [config]: preset / tune / pred struct \t\t\t\t\t: %d / %s / %s\n",
                  config->enc_mode,
@@ -2332,6 +2337,10 @@ SVT_API SvtErrorType svt_av2_enc_parse_parameter(SvtAv2EncConfiguration* config_
         }
         if (!strcmp(value, "nv12") || !strcmp(value, "1")) {
             config_struct->input_layout = SVT_INPUT_LAYOUT_NV12;
+            return SVT_ErrorNone;
+        }
+        if (!strcmp(value, "nv21") || !strcmp(value, "2")) {
+            config_struct->input_layout = SVT_INPUT_LAYOUT_NV21;
             return SVT_ErrorNone;
         }
         return SVT_ErrorBadParameter;
