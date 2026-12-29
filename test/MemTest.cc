@@ -282,7 +282,7 @@ TEST_P(DeinterleaveUvTest, MatchC) {
     const auto func = std::get<1>(GetParam());
     const uint32_t guard = 32;
     const size_t src_size =
-        static_cast<size_t>(params.height) * params.src_stride + guard;
+        static_cast<size_t>(params.height) * params.src_stride;
     const size_t dst_u_size =
         static_cast<size_t>(params.height) * params.dst_u_stride + guard;
     const size_t dst_v_size =

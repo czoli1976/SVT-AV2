@@ -29,7 +29,7 @@ extern "C" {
  * has been modified, and reset anytime the major API version has
  * been changed. Used to keep track if a field has been added or not.
  */
-#define SVT_AV2_ENC_ABI_VERSION 0
+#define SVT_AV2_ENC_ABI_VERSION 1
 #define HIERARCHICAL_LEVELS_AUTO ((uint32_t)(~0))
 #define MAX_HIERARCHICAL_LEVEL 6
 #define REF_LIST_MAX_DEPTH 4
@@ -1041,8 +1041,8 @@ typedef struct SvtAv2EncConfiguration {
     SvtInputLayout input_layout;
 
     // clang-format off
-    /* Add 128 Byte Padding to Struct to avoid changing the size of the public configuration struct */
-    uint8_t padding[128];
+    /* Padding reduced by 4 bytes for input_layout to preserve SvtAv2EncConfiguration size across 32/64-bit ABIs */
+    uint8_t padding[124];
 
     // clang-format on
 } SvtAv2EncConfiguration;

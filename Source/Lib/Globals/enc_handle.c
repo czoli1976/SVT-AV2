@@ -5224,9 +5224,13 @@ static void copy_input_buffer(SequenceControlSet* scs, SvtBufferHeaderType* dst,
     }
 }
 
-// Update the input picture definitions: resolution of the sequence
+// Validate the on-the-fly private data list without mutating `scs`.
+// If a valid RES_CHANGE_EVENT is present, `*pending_res` receives the last one
+// so the caller can validate frame strides against the prospective geometry
+// before committing the resize to `scs`.
 static SvtErrorType validate_on_the_fly_settings(SvtBufferHeaderType* input_ptr, SequenceControlSet* scs,
-                                                 Handle config_mutex) {
+                                                 const SvtAv2InputPicDef** pending_res) {
+    *pending_res          = NULL;
     SvtPrivDataNode* node = (SvtPrivDataNode*)input_ptr->p_app_private;
     while (node) {
         // Multi-view: the settings of the views cannot be changed on the fly
@@ -5281,14 +5285,7 @@ static SvtErrorType validate_on_the_fly_settings(SvtBufferHeaderType* input_ptr,
             } else {
                 svt_aom_assert_err(node->size == sizeof(SvtAv2InputPicDef),
                                    "invalid private data of type RES_CHANGE_EVENT");
-                SvtAv2InputPicDef* input_pic_def = (SvtAv2InputPicDef*)node->data;
-                svt_block_on_mutex(config_mutex);
-                // Check if a resolution change occurred
-                scs->max_input_luma_width  = input_pic_def->input_luma_width;
-                scs->max_input_luma_height = input_pic_def->input_luma_height;
-                scs->max_input_pad_right   = input_pic_def->input_pad_right;
-                scs->max_input_pad_bottom  = input_pic_def->input_pad_bottom;
-                svt_release_mutex(config_mutex);
+                *pending_res = (const SvtAv2InputPicDef*)node->data;
             }
         } else if (node->node_type == RATE_CHANGE_EVENT) {
             SvtAv2RateInfo* node_data = (SvtAv2RateInfo*)node->data;
@@ -5330,6 +5327,28 @@ static SvtErrorType validate_on_the_fly_settings(SvtBufferHeaderType* input_ptr,
             }
         }
         node = node->next;
+    }
+    return SVT_ErrorNone;
+}
+
+static SvtErrorType validate_biplanar_strides(const SequenceControlSet* scs, const SvtIOFormat* app_pic,
+                                              uint32_t input_luma_width, uint32_t input_pad_right) {
+    if (input_pad_right >= input_luma_width) {
+        SVT_ERROR("Invalid input picture geometry: width=%u, pad_right=%u\n", input_luma_width, input_pad_right);
+        return SVT_ErrorBadParameter;
+    }
+    const uint8_t  ss_x     = get_chroma_ssx(scs->static_config.encoder_color_format);
+    const uint32_t ds_shift = scs->first_pass_downsample ? 1u : 0u;
+    const uint32_t active_w = input_luma_width - input_pad_right;
+    const uint32_t luma_w   = active_w << ds_shift;
+    const uint32_t uv_w     = ((active_w + ss_x) >> ss_x) << (ds_shift + 1u);
+    if (app_pic->y_stride < luma_w || app_pic->cb_stride < uv_w) {
+        SVT_ERROR("NV12/NV21 input strides too small: y_stride=%u (need >= %u), cb_stride=%u (need >= %u)\n",
+                  app_pic->y_stride,
+                  luma_w,
+                  app_pic->cb_stride,
+                  uv_w);
+        return SVT_ErrorBadParameter;
     }
     return SVT_ErrorNone;
 }
@@ -5390,21 +5409,6 @@ static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferH
                       : "svt_av2_enc_send_picture() needs the luma, cb and cr planes of the picture\n");
         return SVT_ErrorBadParameter;
     }
-    if (app_pic && is_biplanar) {
-        const uint8_t  ss_x     = get_chroma_ssx(scs->static_config.encoder_color_format);
-        const uint32_t ds_shift = scs->first_pass_downsample ? 1u : 0u;
-        const uint32_t luma_w   = (scs->max_input_luma_width - scs->max_input_pad_right) << ds_shift;
-        const uint32_t uv_w     = (((scs->max_input_luma_width - scs->max_input_pad_right) + ss_x) >> ss_x)
-            << (ds_shift + 1u);
-        if (app_pic->y_stride < luma_w || app_pic->cb_stride < uv_w) {
-            SVT_ERROR("NV12/NV21 input strides too small: y_stride=%u (need >= %u), cb_stride=%u (need >= %u)\n",
-                      app_pic->y_stride,
-                      luma_w,
-                      app_pic->cb_stride,
-                      uv_w);
-            return SVT_ErrorBadParameter;
-        }
-    }
     if (enc_handle_ptr->eos_received && !is_eos) {
         SVT_ERROR("svt_av2_enc_send_picture() was sent a picture after the end of stream\n");
         return SVT_ErrorBadParameter;
@@ -5453,17 +5457,35 @@ static SvtErrorType send_picture(SvtComponentType* svt_enc_component, SvtBufferH
         return SVT_ErrorBadParameter;
     }
 
-    // Validate before acquiring pipeline buffers: a rejected setting change must leave the
-    // stream intact. EOS set here is the caller's own, so fall through and drain as before.
-    if (validate_on_the_fly_settings(p_buffer, scs, enc_handle_ptr->scs_instance->config_mutex)) {
+    // Validate before acquiring pipeline buffers or committing resolution changes:
+    // a rejected setting change or undersized NV12/NV21 stride must leave encoder state intact.
+    // EOS set here is the caller's own, so fall through and drain as before when only settings fail.
+    const SvtAv2InputPicDef* pending_res = NULL;
+    if (validate_on_the_fly_settings(p_buffer, scs, &pending_res)) {
         return_val = SVT_ErrorBadParameter;
         if (!(p_buffer->flags & SVT_BUFFERFLAG_EOS)) {
             return SVT_ErrorBadParameter;
         }
         // The end of stream still goes through, without the settings that were refused
+        pending_res           = NULL;
         eos_hdr               = *p_buffer;
         eos_hdr.p_app_private = NULL;
         app_hdr               = &eos_hdr;
+    }
+    if (app_pic && is_biplanar) {
+        const uint32_t target_w   = pending_res ? pending_res->input_luma_width : scs->max_input_luma_width;
+        const uint32_t target_pad = pending_res ? pending_res->input_pad_right : scs->max_input_pad_right;
+        if (validate_biplanar_strides(scs, app_pic, target_w, target_pad) != SVT_ErrorNone) {
+            return SVT_ErrorBadParameter;
+        }
+    }
+    if (pending_res) {
+        svt_block_on_mutex(enc_handle_ptr->scs_instance->config_mutex);
+        scs->max_input_luma_width  = pending_res->input_luma_width;
+        scs->max_input_luma_height = pending_res->input_luma_height;
+        scs->max_input_pad_right   = pending_res->input_pad_right;
+        scs->max_input_pad_bottom  = pending_res->input_pad_bottom;
+        svt_release_mutex(enc_handle_ptr->scs_instance->config_mutex);
     }
 
     // Get new Luma-8b buffer
