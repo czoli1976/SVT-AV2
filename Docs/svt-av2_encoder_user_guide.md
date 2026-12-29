@@ -264,7 +264,10 @@ describes how the views are coded.
 - `--enable-variance-boost 1` gives more bits to low-variance (flat) areas.
 - `--tile-rows` and `--tile-columns` split the picture into tiles (log2 of the
   number of tile rows and columns). Tiles allow parallel decoding and cost some
-  compression efficiency.
+  compression efficiency. With `--rtc 1` and neither of them set, the encoder
+  uses 2x2 tiles from `--lp` 2, or 4 tile rows for a portrait picture narrower
+  than 512 pixels, and fewer tiles if a side would get below 128 pixels.
+  `--tile-rows 0` turns this off.
 - `--progress 0` turns off the progress output; `--progress 2` prints more
   detail.
 
