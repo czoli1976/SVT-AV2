@@ -439,7 +439,7 @@ void av2_cdef_search(const CdefSearchPlanes* planes, AV2_COMMON* cm, CDEF_PICK_M
         6;
     const int damping         = AVMMIN(3 + damping_offset, 6);
     const int total_strengths = nb_cdef_strengths[pick_method];
-    DECLARE_ALIGNED(32, uint16_t, tmp_dst[1 << (MAX_SB_SIZE_LOG2 * 2)]);
+    DECLARE_ALIGNED(32, uint16_t, tmp_dst[CDEF_BSTRIDE << MAX_SB_SIZE_LOG2]);
     const int num_planes = av2_num_planes(cm);
 
     uint64_t (*mse[2])[TOTAL_STRENGTHS];
@@ -460,7 +460,7 @@ void av2_cdef_search(const CdefSearchPlanes* planes, AV2_COMMON* cm, CDEF_PICK_M
         mi_high_l2[pli] = MI_SIZE_LOG2 - ydec[pli];
     }
 
-    DECLARE_ALIGNED(32, uint16_t, src_block[1 << (MAX_SB_SIZE_LOG2 * 2)]); // the source of 8-bit planes
+    DECLARE_ALIGNED(32, uint16_t, src_block[CDEF_BSTRIDE << MAX_SB_SIZE_LOG2]); // the source of 8-bit planes
     DECLARE_ALIGNED(32, uint16_t, inbuf[CDEF_INBUF_SIZE]);
     uint16_t* const in          = inbuf + CDEF_VBORDER * CDEF_BSTRIDE + CDEF_HBORDER;
     const int       coeff_shift = AVMMAX(cm->seq_params.bit_depth - 8, 0);

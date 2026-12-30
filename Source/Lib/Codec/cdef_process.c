@@ -143,7 +143,7 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
             svt_block_on_mutex(pcs->cdef_search_mutex);
             pcs->cdef_apply_tasks--;
             svt_release_mutex(pcs->cdef_search_mutex);
-            if (!svt_av2_cdef_rows(pcs, context_ptr->cdef_xd)) {
+            if (!svt_av2_cdef_rows(pcs, context_ptr->cdef_xd, false)) {
                 svt_release_object(dlf_results_wrapper);
                 return SVT_ErrorNone;
             }
@@ -222,12 +222,13 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
                         const uint32_t threads = svt_av2_cdef_apply_threads(pcs);
                         if (threads > 1 && svt_av2_cdef_rows_init(scs, pcs)) {
                             // Other CDEF threads can help. The rows do not wait for them: this thread takes rows too.
+                            // Row 0 is its own from the start: until it is filtered, the others cannot end the stage.
                             const uint32_t new_tasks = threads - 1 - AOMMIN(pcs->cdef_apply_tasks, threads - 1);
                             pcs->cdef_apply_tasks += new_tasks;
                             svt_release_mutex(pcs->cdef_search_mutex);
                             const SvtErrorType err = post_apply_tasks(
                                 context_ptr->cdef_feedback_fifo_ptr, dlf_results->pcs_wrapper, new_tasks);
-                            const bool last_row = svt_av2_cdef_rows(pcs, context_ptr->cdef_xd);
+                            const bool last_row = svt_av2_cdef_rows(pcs, context_ptr->cdef_xd, true);
                             if (err != SVT_ErrorNone || !last_row) {
                                 svt_release_object(dlf_results_wrapper);
                                 return err;
