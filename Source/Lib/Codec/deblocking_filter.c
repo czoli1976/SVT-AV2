@@ -328,6 +328,13 @@ uint32_t svt_av2_dlf_max_threads(const PictureControlSet* pcs) {
     return MAX(1, (uint32_t)pcs->ppcs->aligned_width * pcs->ppcs->aligned_height / (640 * 360));
 }
 
+uint16_t* svt_av2_dlf_early_plane(const PictureControlSet* pcs, int pli, int* stride) {
+    AV2_COMMON* cm = pcs->ppcs->av2_cm;
+    int         height;
+    dlf_plane_dims(cm, pli, cm->mi_params.mi_cols, cm->mi_params.mi_rows, stride, &height);
+    return pcs->dlf_bufs->plane[pli];
+}
+
 bool svt_av2_dlf_early_allowed(const PictureControlSet* pcs) {
     const SequenceControlSet* scs = pcs->scs;
     const AV2_COMMON*         cm  = pcs->ppcs->av2_cm;
