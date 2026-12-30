@@ -436,7 +436,7 @@ bool svt_av2_cdef_rows_init(SequenceControlSet* scs, PictureControlSet* pcs) {
                        sizeof(uint16_t) * stride * CDEF_BORDER_LINES);
         }
     }
-    pcs->cdef_next_row  = 0;
+    pcs->cdef_next_row  = 1; // the caller filters row 0
     pcs->cdef_rows      = rows;
     pcs->cdef_rows_left = rows;
     return true;
@@ -467,7 +467,7 @@ static void cdef_init_saved_row(AV2_COMMON* const cm, MACROBLOCKD* const xd, Cde
     }
 }
 
-bool svt_av2_cdef_rows(PictureControlSet* pcs, void* xd_ptr) {
+bool svt_av2_cdef_rows(PictureControlSet* pcs, void* xd_ptr, bool first_row) {
     AV2_COMMON*        cm         = NULL;
     MACROBLOCKD*       xd         = (MACROBLOCKD*)xd_ptr;
     PictureBufferDesc* recon_pic  = NULL;
@@ -482,11 +482,15 @@ bool svt_av2_cdef_rows(PictureControlSet* pcs, void* xd_ptr) {
     DECLARE_ALIGNED(
         32, uint16_t, colbufs[MAX_MB_PLANE][(CDEF_BLOCKSIZE << MI_SIZE_LOG2) * 2 * CDEF_VBORDER * CDEF_HBORDER]);
     for (;;) {
-        svt_block_on_mutex(pcs->cdef_search_mutex);
-        pcs->cdef_rows_left -= rows_done;
-        last          = rows_done && pcs->cdef_rows_left == 0;
-        const int fbr = pcs->cdef_next_row < pcs->cdef_rows ? pcs->cdef_next_row++ : -1;
-        svt_release_mutex(pcs->cdef_search_mutex);
+        int fbr = 0;
+        if (!first_row) {
+            svt_block_on_mutex(pcs->cdef_search_mutex);
+            pcs->cdef_rows_left -= rows_done;
+            last = rows_done && pcs->cdef_rows_left == 0;
+            fbr  = pcs->cdef_next_row < pcs->cdef_rows ? pcs->cdef_next_row++ : -1;
+            svt_release_mutex(pcs->cdef_search_mutex);
+        }
+        first_row = false;
         if (fbr < 0) {
             return last;
         }

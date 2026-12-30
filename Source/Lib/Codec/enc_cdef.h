@@ -42,10 +42,11 @@ void svt_av2_cdef_finish(PictureControlSet* pcs);
 void svt_av2_cdef_frame(struct SequenceControlSet* scs, PictureControlSet* pcs, void* xd);
 // The same filter on several threads: save the unfiltered border lines once, then filter the rows in any order. Without
 // memory for the lines, init returns false. rows() filters rows until all are taken, and returns true in the thread that
-// filtered the last one.
+// filtered the last one. The thread that called init passes first_row: row 0 is its own, so the picture cannot end, and
+// its control set cannot get another picture, before that thread is in rows().
 uint32_t svt_av2_cdef_apply_threads(const PictureControlSet* pcs);
 bool     svt_av2_cdef_rows_init(struct SequenceControlSet* scs, PictureControlSet* pcs);
-bool     svt_av2_cdef_rows(PictureControlSet* pcs, void* xd);
+bool     svt_av2_cdef_rows(PictureControlSet* pcs, void* xd, bool first_row);
 // For tests: 0 = by picture size, n = n threads at most
 extern int svt_av2_cdef_apply_mode;
 #ifdef __cplusplus

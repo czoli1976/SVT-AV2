@@ -130,10 +130,12 @@ between the DLF process and the restoration process. CCSO also runs inside
 this process (see [CCSO Appendix](Appendix-CCSO.md)).
 
 **Input preparation.** At the end of the DLF process, when CDEF is enabled for
-the picture, `enc_cdef.c: svt_aom_cdef_build_shadows()` builds 16-bit copies of
-the deblocked recon and of the source. All the CDEF steps then work on these
-copies. The CCSO steps of 10-bit encodes also use them; 8-bit encodes run CCSO
-on the 8-bit recon and source (see the CCSO appendix).
+the picture, `enc_cdef.c: svt_aom_cdef_build_shadows()` builds a 16-bit copy of
+the deblocked recon, on which the filter works. The strength search reads the
+recon and the source directly, one filter block at a time. The CCSO steps of
+10-bit encodes also use the copy of the recon, and one of the source that is
+only built for them; 8-bit encodes run CCSO on the 8-bit recon and source (see
+the CCSO appendix).
 
 **Segments.** The CDEF search is split into segments, one CDEF task each. The
 segment grid is set by `enc_handle.c: set_segments_numbers()`:
