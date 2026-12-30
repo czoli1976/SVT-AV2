@@ -113,6 +113,7 @@ void svt_aom_cdef_free_shadows(PictureControlSet* pcs) {
     for (int pli = 0; pli < 3; pli++) {
         SVT_FREE(pcs->cdef_shadow_recon[pli]);
         SVT_FREE(pcs->cdef_shadow_src[pli]);
+        SVT_FREE(pcs->cdef_border_lines[pli]);
     }
     SVT_FREE(pcs->ppcs->av2_cm->cdef_info.dir_map);
     SVT_FREE(pcs->ppcs->av2_cm->cdef_info.var_map);
@@ -310,4 +311,140 @@ void svt_av2_cdef_finish(PictureControlSet* pcs) {
 
     // 2. Full joint strength search over the collected per-block distortion.
     av2_cdef_finish(av2cm, (CDEF_PICK_METHOD)cdef_search_ctrls->cdef_pick_method, full_lambda, &ctx);
+}
+
+// Lines kept at each border between two filter block rows: CDEF_VBORDER above it and CDEF_VBORDER below it
+#define CDEF_BORDER_LINES (2 * CDEF_VBORDER)
+
+static int cdef_fb_rows(const AV2_COMMON* cm) {
+    return (cm->mi_params.mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+}
+
+int svt_av2_cdef_apply_mode = 0;
+
+// One thread for each 640x360 samples: the rows of a smaller picture are too few to wake up other threads
+#define CDEF_APPLY_SAMPLES (640 * 360)
+
+uint32_t svt_av2_cdef_apply_threads(const PictureControlSet* pcs) {
+    const SequenceControlSet* scs = pcs->scs;
+    if (!scs->static_config.rtc || scs->lp == 1) {
+        return 1; // several pictures are coded at the same time, or there is one thread
+    }
+    const uint32_t samples = (uint32_t)pcs->ppcs->aligned_width * pcs->ppcs->aligned_height;
+    const uint32_t wanted  = svt_av2_cdef_apply_mode ? (uint32_t)svt_av2_cdef_apply_mode : samples / CDEF_APPLY_SAMPLES;
+    return AOMMIN(AOMMAX(wanted, 1), AOMMIN(scs->cdef_process_init_count, (uint32_t)cdef_fb_rows(pcs->ppcs->av2_cm)));
+}
+
+bool svt_av2_cdef_rows_init(SequenceControlSet* scs, PictureControlSet* pcs) {
+    AV2_COMMON* cm         = pcs->ppcs->av2_cm;
+    const int   num_planes = av1_num_planes(&scs->seq_header.color_config);
+    const int   rows       = cdef_fb_rows(cm);
+    for (int pli = 0; pli < num_planes; pli++) {
+        int stride, height;
+        cdef_plane_dims(cm, pli, cm->mi_params.mi_cols, cm->mi_params.mi_rows, &stride, &height);
+        const int row_height = 64 >> (pli ? cm->seq_params.subsampling_y : 0);
+        SVT_MALLOC_NO_CHECK(pcs->cdef_border_lines[pli],
+                            sizeof(uint16_t) * (size_t)stride * CDEF_BORDER_LINES * AOMMAX(rows - 1, 1));
+        if (!pcs->cdef_border_lines[pli]) {
+            return false;
+        }
+        for (int r = 0; r < rows - 1; r++) {
+            svt_memcpy(&pcs->cdef_border_lines[pli][(size_t)r * CDEF_BORDER_LINES * stride],
+                       &pcs->cdef_shadow_recon[pli][(size_t)((r + 1) * row_height - CDEF_VBORDER) * stride],
+                       sizeof(uint16_t) * stride * CDEF_BORDER_LINES);
+        }
+    }
+    pcs->cdef_next_row  = 0;
+    pcs->cdef_rows      = rows;
+    pcs->cdef_rows_left = rows;
+    return true;
+}
+
+// Row setup for av2_cdef_fb_row(): as av2_cdef_init_fb_row(), with the lines saved before any row was filtered
+static void cdef_init_saved_row(AV2_COMMON* const cm, MACROBLOCKD* const xd, CdefBlockInfo* const fb_info,
+                                uint16_t** const linebuf, uint16_t* const src, struct AV2CdefSyncData* const cdef_sync,
+                                int fbr) {
+    (void)cdef_sync;
+    const int num_planes = av2_num_planes(cm);
+    const int rows       = cdef_fb_rows(cm);
+
+    fb_info->frame_boundary[TOP]    = fbr == 0;
+    fb_info->frame_boundary[BOTTOM] = fbr == rows - 1 || MI_SIZE_64X64 * (fbr + 1) == cm->mi_params.mi_rows;
+    fb_info->src                    = src;
+    fb_info->damping                = cm->cdef_info.cdef_damping;
+    fb_info->coeff_shift            = AVMMAX(cm->seq_params.bit_depth - 8, 0);
+    av2_zero(fb_info->dir);
+    av2_zero(fb_info->var);
+    for (int plane = 0; plane < num_planes; plane++) {
+        const size_t stride = ALIGN_POWER_OF_TWO(cm->mi_params.mi_cols << MI_SIZE_LOG2, 4) >>
+            xd->plane[plane].subsampling_x;
+        // The first row has no lines above and the last row none below: they are not read
+        fb_info->top_linebuf[plane] = &linebuf[plane][stride * CDEF_BORDER_LINES * AVMMAX(fbr - 1, 0)];
+        fb_info->bot_linebuf[plane] =
+            &linebuf[plane][stride * (CDEF_BORDER_LINES * AVMMIN(fbr, AVMMAX(rows - 2, 0)) + CDEF_VBORDER)];
+    }
+}
+
+bool svt_av2_cdef_rows(PictureControlSet* pcs, void* xd_ptr) {
+    AV2_COMMON*        cm         = NULL;
+    MACROBLOCKD*       xd         = (MACROBLOCKD*)xd_ptr;
+    PictureBufferDesc* recon_pic  = NULL;
+    bool               is_16bit   = false;
+    int                num_planes = 0;
+    int                rows_done  = 0;
+    YV12_BUFFER_CONFIG recon16;
+    uint16_t*          colbuf[MAX_MB_PLANE] = {NULL};
+    bool               last                 = false;
+    // As large as the scratch buffers of svt_av2_cdef_frame()
+    DECLARE_ALIGNED(32, uint16_t, srcbuf[CDEF_INBUF_SIZE]);
+    DECLARE_ALIGNED(
+        32, uint16_t, colbufs[MAX_MB_PLANE][(CDEF_BLOCKSIZE << MI_SIZE_LOG2) * 2 * CDEF_VBORDER * CDEF_HBORDER]);
+    for (;;) {
+        svt_block_on_mutex(pcs->cdef_search_mutex);
+        pcs->cdef_rows_left -= rows_done;
+        last          = rows_done && pcs->cdef_rows_left == 0;
+        const int fbr = pcs->cdef_next_row < pcs->cdef_rows ? pcs->cdef_next_row++ : -1;
+        svt_release_mutex(pcs->cdef_search_mutex);
+        if (fbr < 0) {
+            return last;
+        }
+        if (!rows_done) {
+            // The first row
+            SequenceControlSet* scs = pcs->scs;
+            cm                      = pcs->ppcs->av2_cm;
+            is_16bit                = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
+            num_planes              = av1_num_planes(&scs->seq_header.color_config);
+            rows_done               = 1;
+            svt_aom_get_recon_pic(pcs, &recon_pic, is_16bit);
+            cdef_wrap_yv12(
+                &recon16, cm, pcs->cdef_shadow_recon, num_planes, cm->mi_params.mi_cols, cm->mi_params.mi_rows);
+            for (int plane = 0; plane < num_planes; plane++) {
+                colbuf[plane] = colbufs[plane];
+            }
+            cdef_reset_xd(xd, cm, num_planes);
+            av2_setup_dst_planes(xd->plane, &recon16, 0, 0, 0, num_planes, NULL);
+        }
+        av2_cdef_fb_row(cm, xd, pcs->cdef_border_lines, colbuf, srcbuf, fbr, cdef_init_saved_row, NULL);
+
+        // Write the filtered row back to the recon
+        for (int pli = 0; pli < num_planes; pli++) {
+            const int is_uv      = pli > 0;
+            const int stride     = recon16.strides[is_uv];
+            const int row_height = 64 >> (pli ? cm->seq_params.subsampling_y : 0);
+            const int y          = fbr * row_height;
+            const int height     = AOMMIN(row_height, recon16.heights[is_uv] - y);
+            const int rec_stride = recon_pic->stride[pli];
+            const int store_w    = AOMMIN(stride, rec_stride);
+            uint16_t* src16      = &recon16.buffers[pli][(size_t)y * stride];
+            if (is_16bit) {
+                uint16_t* rec = (uint16_t*)recon_pic->buffer[pli] + (size_t)y * rec_stride;
+                for (int r = 0; r < height; r++) {
+                    svt_memcpy(&rec[(size_t)r * rec_stride], &src16[(size_t)r * stride], sizeof(uint16_t) * store_w);
+                }
+            } else {
+                svt_convert_16bit_to_8bit(
+                    src16, stride, recon_pic->buffer[pli] + (size_t)y * rec_stride, rec_stride, store_w, height);
+            }
+        }
+    }
 }

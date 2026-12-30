@@ -178,8 +178,13 @@ The steps for a picture are:
     - It writes `cdef_strength` into the mode info of each 64x64 block and
       fills `cm->cdef_info`.
 3. **Apply.** `enc_cdef.c: svt_av2_cdef_frame()` applies CDEF to the recon copy
-   with `cdef.c: av2_cdef_frame()` and writes it back to the recon. This
-   happens only when at least one strength is non-zero and the CDEF output is
+   with `cdef.c: av2_cdef_frame()` and writes it back to the recon. In
+   real-time mode with several threads and at least 460800 luma samples (as
+   many as in 1280x360), the thread saves the unfiltered lines around the
+   borders of the 64-line rows (`svt_av2_cdef_rows_init()`), wakes other CDEF
+   threads, and all of them filter rows (`svt_av2_cdef_rows()`) until none is
+   left.
+   This happens only when at least one strength is non-zero and the CDEF output is
    read: the picture is a reference, a later in-loop filter search reads it
    (CCSO is enabled for the picture, loop restoration is on for the picture,
    or the sequence enables GDF), TIP direct output is possible, or recon
