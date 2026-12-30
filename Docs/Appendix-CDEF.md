@@ -162,6 +162,8 @@ its strengths (`enc_dec_process.c: filter_early()`,
 - It is off with VBR or a maximum bitrate, where a picture can be coded again,
   and with superblocks larger than 64x64.
 
+`test/EarlyCdefTest.cc` compares the streams.
+
 The steps for a picture are:
 
 1. **Segment search.** Each segment runs `enc_cdef.c: svt_av2_cdef_search()`.
