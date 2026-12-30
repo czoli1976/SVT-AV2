@@ -12,6 +12,7 @@
 
 #include <stdlib.h>
 
+#include "enc_cdef.h"
 #include "svt_psnr.h"
 
 #include "enc_handle.h"
@@ -414,6 +415,23 @@ static void set_chain_times(EncDecSegments* seg) {
     }
 }
 
+// The superblocks of a segment are coded: the same walk as in the coding loop
+static void mark_segment_coded(PictureControlSet* pcs, uint16_t tile_group, uint16_t segment) {
+    const EncDecSegments* seg       = pcs->enc_dec_segment_ctrl[tile_group];
+    const TileGroupInfo*  tg        = &pcs->ppcs->tile_group_info[tile_group];
+    const uint32_t        band      = segment % seg->segment_band_count;
+    const uint32_t        band_size = (seg->sb_band_count * (band + 1) + seg->segment_band_count - 1) /
+        seg->segment_band_count;
+    uint32_t x_start = seg->x_start_array[segment];
+    uint32_t left    = seg->valid_sb_count_array[segment];
+    for (uint32_t y = seg->y_start_array[segment]; left > 0; ++y) {
+        for (uint32_t x = x_start; x < tg->tile_group_width_in_sb && x + y < band_size && left > 0; ++x, --left) {
+            svt_av2_cdef_block_coded(pcs, x + tg->tile_group_sb_start_x, y + tg->tile_group_sb_start_y);
+        }
+        x_start = x_start > 0 ? x_start - 1 : 0;
+    }
+}
+
 /******************************************************
  * Several tile groups: segments of all of them share one set of ready rows. A thread that needs work takes the ready
  * row of the tile group with the most work left, so that the tile groups finish together. As above, the number of
@@ -456,6 +474,9 @@ static SvtErrorType assign_tile_group_segments(PictureControlSet* pcs, uint16_t*
         const uint32_t row = *segment / seg->segment_band_count;
         seg->remaining_sbs -= seg->valid_sb_count_array[*segment];
         seg->segment_time[*segment] = (uint32_t)(now - *start_time);
+        if (!pcs->ppcs->dlf_ctrls.enabled && svt_av2_cdef_early_allowed(pcs)) {
+            mark_segment_coded(pcs, *tile_group, *segment);
+        }
         if (*segment == seg->row_array[row].ending_seg_index) {
             // The last segment of a row: its superblock rows are coded in this tile group
             const TileGroupInfo* tg = &pcs->ppcs->tile_group_info[*tile_group];
@@ -1739,22 +1760,20 @@ static void assign_ep_neighbor_arrays(PictureControlSet* pcs, EncDecContext* ed_
 }
 
 /*
-Early deblocking: a thread without a block to code filters superblock rows that are coded, until there is a block for it.
-A row is filtered in the same way here and in the deblocking stage, that does the rows that are left. So the output does
-not depend on how many rows are filtered here. The picture cannot leave the stage meanwhile: this thread has not reported
-its own superblocks yet.
+Early deblocking and CDEF search: a thread without a block to code filters superblock rows that are coded and searches the
+CDEF strengths of 64x64 blocks whose samples are final, until there is a block to code. Both are done in the same way here
+and in their stages, that do what is left. So the output does not depend on how much is done here. The picture cannot leave
+the stage meanwhile: this thread has not reported its own superblocks yet.
 */
-static void deblock_early(PictureControlSet* pcs, struct macroblockd* xd, bool idle) {
-    const AV2_COMMON* const cm        = pcs->ppcs->av2_cm;
-    const int               sb_rows   = (cm->mi_params.mi_rows + cm->mib_size - 1) / cm->mib_size;
-    const int               sb_cols   = (cm->mi_params.mi_cols + cm->mib_size - 1) / cm->mib_size;
-    const uint16_t          tg_count  = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
-    const int               test_mode = svt_av2_dlf_early_mode;
+static void filter_early(PictureControlSet* pcs, struct macroblockd* xd, bool idle) {
+    const AV2_COMMON* const cm       = pcs->ppcs->av2_cm;
+    const int               sb_rows  = (cm->mi_params.mi_rows + cm->mib_size - 1) / cm->mib_size;
+    const int               sb_cols  = (cm->mi_params.mi_cols + cm->mib_size - 1) / cm->mib_size;
+    const uint16_t          tg_count = pcs->ppcs->tile_group_cols * pcs->ppcs->tile_group_rows;
+    bool                    deblock  = xd && (idle || svt_av2_dlf_early_mode >= 2) && svt_av2_dlf_early_allowed(pcs);
+    const bool              search   = (idle || svt_av2_cdef_early_mode >= 2) && svt_av2_cdef_early_allowed(pcs);
 
-    if (!xd || (!idle && test_mode < 2) || !svt_av2_dlf_early_allowed(pcs)) {
-        return;
-    }
-    for (;;) {
+    while (deblock || search) {
         svt_block_on_mutex(pcs->enc_dec_sched_mutex);
         const int row         = pcs->dlf_rows_done;
         bool      block_waits = false;
@@ -1763,25 +1782,36 @@ static void deblock_early(PictureControlSet* pcs, struct macroblockd* xd, bool i
             block_waits |= pcs->enc_dec_segment_ctrl[i]->ready_rows != 0;
             sbs_to_code += pcs->enc_dec_segment_ctrl[i]->remaining_sbs;
         }
-        bool filter = !pcs->dlf_early_busy && row < sb_rows && pcs->dlf_sbs_coded[row] == sb_cols;
-        if (test_mode == 0) {
-            // With all blocks coded, the deblocking stage goes on, that can use more threads
-            filter &= !block_waits && sbs_to_code > 0;
-        } else if (test_mode == 3) {
+        // With all blocks coded, the next stages go on, that can use more threads
+        const bool free_thread = !block_waits && sbs_to_code > 0;
+        bool       filter      = deblock && !pcs->dlf_early_busy && row < sb_rows && pcs->dlf_sbs_coded[row] == sb_cols;
+        if (svt_av2_dlf_early_mode == 0) {
+            filter &= free_thread;
+        } else if (svt_av2_dlf_early_mode == 3) {
             filter &= rand() % 2;
         }
         pcs->dlf_early_busy |= filter;
-        svt_release_mutex(pcs->enc_dec_sched_mutex);
-        if (!filter) {
-            return;
+        int block = -1;
+        if (!filter && search &&
+            (svt_av2_cdef_early_mode == 0       ? free_thread
+                 : svt_av2_cdef_early_mode == 3 ? rand() % 2
+                                                : true)) {
+            block = svt_av2_cdef_take_block(pcs);
         }
-        update_qindex_for_skipped_sb_row(pcs, row);
-        const bool done = svt_av2_dlf_early_row(pcs, xd);
-        svt_block_on_mutex(pcs->enc_dec_sched_mutex);
-        pcs->dlf_early_busy = false;
-        pcs->dlf_rows_done += done;
         svt_release_mutex(pcs->enc_dec_sched_mutex);
-        if (!done) {
+        if (filter) {
+            update_qindex_for_skipped_sb_row(pcs, row);
+            deblock = svt_av2_dlf_early_row(pcs, xd);
+            svt_block_on_mutex(pcs->enc_dec_sched_mutex);
+            pcs->dlf_early_busy = false;
+            pcs->dlf_rows_done += deblock;
+            if (deblock) {
+                svt_av2_cdef_row_deblocked(pcs, row);
+            }
+            svt_release_mutex(pcs->enc_dec_sched_mutex);
+        } else if (block >= 0) {
+            svt_av2_cdef_search_early(pcs, block);
+        } else {
             return;
         }
     }
@@ -1940,7 +1970,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                     return return_error;
                 }
                 if (share_tile_groups) {
-                    deblock_early(pcs, ed_ctx->dlf_xd, !continue_processing);
+                    filter_early(pcs, ed_ctx->dlf_xd, !continue_processing);
                 }
                 if (!continue_processing) {
                     break;

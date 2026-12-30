@@ -193,7 +193,7 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
         if (!apply_task && !cdef_search_ctrls->use_reference_cdef_fs && !cdef_search_ctrls->use_qp_strength) {
             if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level) {
                 // Per-segment CDEF strength search (fills the shared per-block MSE).
-                svt_av2_cdef_search(scs, pcs, dlf_results->segment_index, context_ptr->cdef_xd);
+                svt_av2_cdef_search(pcs, dlf_results->segment_index);
             }
         }
         //all seg based search is done. update total processed segments. if all done, finish the search and perfrom application.

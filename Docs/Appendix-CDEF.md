@@ -145,6 +145,23 @@ segment grid is set by `enc_handle.c: set_segments_numbers()`:
 
 Several CDEF threads (`cdef_process_init_count`) handle the segments.
 
+**Early search.** In real-time mode at presets 12 and 13, with several threads,
+part of the search can run while the picture is still being coded. A coding
+thread that has no block to code takes one 64x64 block at a time and searches
+its strengths (`enc_dec_process.c: filter_early()`,
+`enc_cdef.c: svt_av2_cdef_search_early()`). Coding always goes first.
+
+- The search of a block also reads 2 lines above and below it and 8 columns on
+  each side. Without deblocking, a block is ready when it and the 8 blocks
+  around it are coded. With deblocking, the blocks of a superblock row are ready
+  when the next row is deblocked (or their own, for the last row). This only
+  happens in pictures that are deblocked early.
+- The segment search skips the blocks that are done
+  (`pcs->cdef_searched`). The frame decision still waits for the whole picture,
+  so the output does not depend on which blocks were searched early.
+- It is off with VBR or a maximum bitrate, where a picture can be coded again,
+  and with superblocks larger than 64x64.
+
 The steps for a picture are:
 
 1. **Segment search.** Each segment runs `enc_cdef.c: svt_av2_cdef_search()`.

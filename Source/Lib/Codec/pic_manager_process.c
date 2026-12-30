@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "enc_cdef.h"
 #include "enc_handle.h"
 #include "utility.h"
 #include "pcs.h"
@@ -375,6 +376,7 @@ void svt_aom_init_enc_dec_segement(PictureParentControlSet* ppcs) {
 
     ppcs->child_pcs->dlf_rows_done  = 0;
     ppcs->child_pcs->dlf_early_busy = false;
+    svt_av2_cdef_early_reset(ppcs->child_pcs);
     memset(ppcs->child_pcs->dlf_sbs_coded, 0, sizeof(ppcs->child_pcs->dlf_sbs_coded));
 
     uint8_t tile_group_col_start_tile_idx[1024];

@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "enc_cdef.h"
+#include "deblocking_filter.h"
 #include <stdint.h>
 #include "aom_dsp_rtcd.h"
 #include "svt_log.h"
@@ -73,6 +74,25 @@ static void cdef_load_plane(uint16_t* dst, int stride, int height, PictureBuffer
     }
 }
 
+// Directions of the blocks: from the search, that can start before the picture is coded, to the end of the stage
+static void cdef_alloc_maps(AV2_COMMON* cm) {
+    if (cm->cdef_info.dir_map) {
+        return;
+    }
+    // The 8x8 blocks of whole 64x64 blocks
+    CdefInfo* const cdef_info = &cm->cdef_info;
+    cdef_info->dir_map_stride = ALIGN_POWER_OF_TWO(cm->mi_params.mi_cols, 4) >> 1;
+    const size_t map_size     = (size_t)cdef_info->dir_map_stride * (ALIGN_POWER_OF_TWO(cm->mi_params.mi_rows, 4) >> 1);
+    SVT_MALLOC_NO_CHECK(cdef_info->dir_map, map_size);
+    SVT_MALLOC_NO_CHECK(cdef_info->var_map, map_size * sizeof(*cdef_info->var_map));
+    if (cdef_info->dir_map && cdef_info->var_map) {
+        memset(cdef_info->dir_map, CDEF_DIR_UNKNOWN, map_size);
+    } else {
+        SVT_FREE(cdef_info->dir_map);
+        SVT_FREE(cdef_info->var_map);
+    }
+}
+
 void svt_aom_cdef_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs) {
     PictureParentControlSet* ppcs     = pcs->ppcs;
     AV2_COMMON*              av2cm    = ppcs->av2_cm;
@@ -90,23 +110,14 @@ void svt_aom_cdef_build_shadows(SequenceControlSet* scs, PictureControlSet* pcs)
         cdef_plane_dims(av2cm, pli, mi_cols, mi_rows, &stride, &height);
         const size_t sz = sizeof(uint16_t) * (size_t)stride * height;
         SVT_MALLOC_NO_CHECK(pcs->cdef_shadow_recon[pli], sz);
-        SVT_MALLOC_NO_CHECK(pcs->cdef_shadow_src[pli], sz);
         cdef_load_plane(pcs->cdef_shadow_recon[pli], stride, height, recon_pic, pli, is_16bit);
-        cdef_load_plane(pcs->cdef_shadow_src[pli], stride, height, input_pic, pli, is_16bit);
+        // Only CCSO reads the source copy, in 16-bit encodes
+        if (is_16bit && ppcs->ccso_ctrls.enabled) {
+            SVT_MALLOC_NO_CHECK(pcs->cdef_shadow_src[pli], sz);
+            cdef_load_plane(pcs->cdef_shadow_src[pli], stride, height, input_pic, pli, is_16bit);
+        }
     }
-
-    // The 8x8 blocks of whole 64x64 blocks
-    CdefInfo* const cdef_info = &av2cm->cdef_info;
-    cdef_info->dir_map_stride = ALIGN_POWER_OF_TWO(mi_cols, 4) >> 1;
-    const size_t map_size     = (size_t)cdef_info->dir_map_stride * (ALIGN_POWER_OF_TWO(mi_rows, 4) >> 1);
-    SVT_MALLOC_NO_CHECK(cdef_info->dir_map, map_size);
-    SVT_MALLOC_NO_CHECK(cdef_info->var_map, map_size * sizeof(*cdef_info->var_map));
-    if (cdef_info->dir_map && cdef_info->var_map) {
-        memset(cdef_info->dir_map, CDEF_DIR_UNKNOWN, map_size);
-    } else {
-        SVT_FREE(cdef_info->dir_map);
-        SVT_FREE(cdef_info->var_map);
-    }
+    cdef_alloc_maps(av2cm);
 }
 
 void svt_aom_cdef_free_shadows(PictureControlSet* pcs) {
@@ -209,59 +220,130 @@ void svt_av2_cdef_frame(SequenceControlSet* scs, PictureControlSet* pcs, void* x
     }
 }
 
+// Search the blocks in a range of columns and rows. early_dlf: in the buffers of the early deblocking, not in the recon
+static void cdef_search_blocks(PictureControlSet* pcs, bool early_dlf, const uint8_t* searched, int fbc_start,
+                               int fbc_end, int fbr_start, int fbr_end) {
+    PictureParentControlSet* ppcs     = pcs->ppcs;
+    AV2_COMMON*              cm       = ppcs->av2_cm;
+    const bool               is_16bit = pcs->scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
+    PictureBufferDesc*       recon_pic;
+    svt_aom_get_recon_pic(pcs, &recon_pic, is_16bit);
+    const PictureBufferDesc* input_pic = is_16bit ? pcs->input_frame16bit : ppcs->enhanced_pic;
+
+    CdefSearchPlanes planes = {.rec_16bit = early_dlf || is_16bit, .src_16bit = is_16bit};
+    for (int pli = 0; pli < av2_num_planes(cm); pli++) {
+        planes.rec[pli]        = recon_pic->buffer[pli];
+        planes.rec_stride[pli] = recon_pic->stride[pli];
+        planes.src[pli]        = input_pic->buffer[pli];
+        planes.src_stride[pli] = input_pic->stride[pli];
+        if (early_dlf) {
+            planes.rec[pli] = svt_av2_dlf_early_plane(pcs, pli, &planes.rec_stride[pli]);
+        }
+    }
+    CdefSearchContext ctx;
+    ctx.mse[0]       = pcs->mse_seg[0];
+    ctx.mse[1]       = pcs->mse_seg[1];
+    ctx.skip         = pcs->skip_cdef_seg;
+    ctx.cand_mask[0] = ppcs->cdef_search_ctrls.cand_mask[0];
+    ctx.cand_mask[1] = ppcs->cdef_search_ctrls.cand_mask[1];
+    av2_cdef_search(&planes,
+                    cm,
+                    (CDEF_PICK_METHOD)ppcs->cdef_search_ctrls.cdef_pick_method,
+                    searched,
+                    &ctx,
+                    fbc_start,
+                    fbc_end,
+                    fbr_start,
+                    fbr_end);
+}
+
 /*
 Search one segment for the best CDEF strengths: for each 64x64 filter block in this
 segment's range, measure the per-strength distortion of the recon against the source
 and store it in the shared per-block arrays for the joint decision done in the finish.
+The blocks that were searched early are done.
 */
-void svt_av2_cdef_search(SequenceControlSet* scs, PictureControlSet* pcs, uint32_t segment_index, void* xd_ptr) {
-    PictureParentControlSet* ppcs    = pcs->ppcs;
-    AV2_COMMON*              av2cm   = ppcs->av2_cm;
-    FrameHeader*             frm_hdr = &ppcs->frm_hdr;
-
-    const int num_planes = av1_num_planes(&scs->seq_header.color_config);
-    const int mi_cols    = av2cm->mi_params.mi_cols;
-    const int mi_rows    = av2cm->mi_params.mi_rows;
-
-    // 1. Wrap the shared per-picture 16-bit shadows: recon (to filter) + source (reference).
-    YV12_BUFFER_CONFIG frame, ref;
-    cdef_wrap_yv12(&frame, av2cm, pcs->cdef_shadow_recon, num_planes, mi_cols, mi_rows);
-    cdef_wrap_yv12(&ref, av2cm, pcs->cdef_shadow_src, num_planes, mi_cols, mi_rows);
-
-    // 2. Reset the thread's block context and set up the RD lambda.
-    MACROBLOCKD* xd = (MACROBLOCKD*)xd_ptr;
-    cdef_reset_xd(xd, av2cm, num_planes);
-
-    const int full_lambda = av2_compute_rd_mult(av2cm, frm_hdr->quantization_params.base_q_idx);
-
-    // 3. Compute this segment's filter-block range, run the per-segment search into
-    //    the shared per-block arrays, then free.
-    uint32_t       x_seg, y_seg;
-    const uint32_t b64_w = (ppcs->aligned_width + 64 - 1) / 64;
-    const uint32_t b64_h = (ppcs->aligned_height + 64 - 1) / 64;
+void svt_av2_cdef_search(PictureControlSet* pcs, uint32_t segment_index) {
+    const PictureParentControlSet* ppcs = pcs->ppcs;
+    uint32_t                       x_seg, y_seg;
+    const uint32_t                 b64_w = (ppcs->aligned_width + 64 - 1) / 64;
+    const uint32_t                 b64_h = (ppcs->aligned_height + 64 - 1) / 64;
     SEGMENT_CONVERT_IDX_TO_XY(segment_index, x_seg, y_seg, pcs->cdef_segments_column_count);
-    const uint32_t fbc_start = SEGMENT_START_IDX(x_seg, b64_w, pcs->cdef_segments_column_count);
-    const uint32_t fbc_end   = SEGMENT_END_IDX(x_seg, b64_w, pcs->cdef_segments_column_count);
-    const uint32_t fbr_start = SEGMENT_START_IDX(y_seg, b64_h, pcs->cdef_segments_row_count);
-    const uint32_t fbr_end   = SEGMENT_END_IDX(y_seg, b64_h, pcs->cdef_segments_row_count);
+    cdef_search_blocks(pcs,
+                       false,
+                       pcs->cdef_searched,
+                       SEGMENT_START_IDX(x_seg, b64_w, pcs->cdef_segments_column_count),
+                       SEGMENT_END_IDX(x_seg, b64_w, pcs->cdef_segments_column_count),
+                       SEGMENT_START_IDX(y_seg, b64_h, pcs->cdef_segments_row_count),
+                       SEGMENT_END_IDX(y_seg, b64_h, pcs->cdef_segments_row_count));
+}
 
-    CdefSearchContext ctx;
-    ctx.mse[0] = pcs->mse_seg[0];
-    ctx.mse[1] = pcs->mse_seg[1];
-    ctx.skip   = pcs->skip_cdef_seg;
-    ctx.cand_mask[0] = ppcs->cdef_search_ctrls.cand_mask[0];
-    ctx.cand_mask[1] = ppcs->cdef_search_ctrls.cand_mask[1];
-    av2_cdef_search(&frame,
-                    &ref,
-                    av2cm,
-                    xd,
-                    (CDEF_PICK_METHOD)ppcs->cdef_search_ctrls.cdef_pick_method,
-                    (int)full_lambda,
-                    &ctx,
-                    (int)fbc_start,
-                    (int)fbc_end,
-                    (int)fbr_start,
-                    (int)fbr_end);
+int svt_av2_cdef_early_mode = 0;
+
+void svt_av2_cdef_early_reset(PictureControlSet* pcs) {
+    const uint32_t cols   = (pcs->ppcs->aligned_width + 63) / 64;
+    const uint32_t rows   = (pcs->ppcs->aligned_height + 63) / 64;
+    pcs->cdef_ready_count = pcs->cdef_ready_next = 0;
+    memset(pcs->cdef_searched, 0, cols * rows);
+    for (uint32_t r = 0; r < rows; r++) {
+        for (uint32_t c = 0; c < cols; c++) {
+            pcs->cdef_waits_for[r * cols + c] = (uint8_t)((1 + (r > 0) + (r + 1 < rows)) *
+                                                          (1 + (c > 0) + (c + 1 < cols)));
+        }
+    }
+}
+
+bool svt_av2_cdef_early_allowed(const PictureControlSet* pcs) {
+    const SequenceControlSet* scs  = pcs->scs;
+    const AV2_COMMON*         cm   = pcs->ppcs->av2_cm;
+    const CdefSearchControls* ctrl = &pcs->ppcs->cdef_search_ctrls;
+    // A recode would code the picture again
+    return svt_av2_cdef_early_mode != 1 && scs->static_config.rtc && pcs->enc_mode >= ENC_M12 && scs->lp > 1 &&
+        scs->seq_header.cdef_level && pcs->ppcs->cdef_level && !ctrl->use_reference_cdef_fs && !ctrl->use_qp_strength &&
+        cm->mib_size == MI_SIZE_64X64 && !cm->bridge_frame_info.is_bridge_frame &&
+        scs->static_config.max_bit_rate == 0 && scs->static_config.rate_control_mode != SVT_AV2_RC_MODE_VBR;
+}
+
+// The search of a block reads 2 lines and 8 columns of its neighbours: it can start when the 9 blocks are coded
+void svt_av2_cdef_block_coded(PictureControlSet* pcs, uint32_t col, uint32_t row) {
+    const uint32_t cols = (pcs->ppcs->aligned_width + 63) / 64;
+    const uint32_t rows = (pcs->ppcs->aligned_height + 63) / 64;
+    for (uint32_t r = row > 0 ? row - 1 : 0; r <= AOMMIN(row + 1, rows - 1); r++) {
+        for (uint32_t c = col > 0 ? col - 1 : 0; c <= AOMMIN(col + 1, cols - 1); c++) {
+            if (--pcs->cdef_waits_for[r * cols + c] == 0) {
+                pcs->cdef_ready[pcs->cdef_ready_count++] = (uint16_t)(r * cols + c);
+            }
+        }
+    }
+}
+
+// All blocks of the row above are ready now, and those of the last row
+void svt_av2_cdef_row_deblocked(PictureControlSet* pcs, uint32_t row) {
+    const uint32_t cols = (pcs->ppcs->aligned_width + 63) / 64;
+    const uint32_t rows = (pcs->ppcs->aligned_height + 63) / 64;
+    const uint32_t end  = (row + 1 == rows ? rows : row) * cols;
+    while (pcs->cdef_ready_count < end) {
+        pcs->cdef_ready[pcs->cdef_ready_count] = (uint16_t)pcs->cdef_ready_count;
+        pcs->cdef_ready_count++;
+    }
+}
+
+int svt_av2_cdef_take_block(PictureControlSet* pcs) {
+    AV2_COMMON* cm = pcs->ppcs->av2_cm;
+    if (pcs->cdef_ready_next == pcs->cdef_ready_count) {
+        return -1;
+    }
+    cdef_alloc_maps(cm);
+    return cm->cdef_info.dir_map ? pcs->cdef_ready[pcs->cdef_ready_next++] : -1;
+}
+
+void svt_av2_cdef_search_early(PictureControlSet* pcs, int block) {
+    const int cols = (pcs->ppcs->aligned_width + 63) / 64;
+    const int row  = block / cols;
+    const int col  = block % cols;
+    // With deblocking the samples come from its buffers: the last lines are not in the recon yet
+    cdef_search_blocks(pcs, pcs->ppcs->dlf_ctrls.enabled, NULL, col, col + 1, row, row + 1);
+    pcs->cdef_searched[block] = 1;
 }
 
 /*

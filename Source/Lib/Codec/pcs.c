@@ -204,6 +204,9 @@ static void picture_control_set_dctor(Ptr p) {
     SVT_FREE_ARRAY(obj->mse_seg[0]);
     SVT_FREE_ARRAY(obj->mse_seg[1]);
     SVT_FREE_ARRAY(obj->skip_cdef_seg);
+    SVT_FREE_ARRAY(obj->cdef_waits_for);
+    SVT_FREE_ARRAY(obj->cdef_ready);
+    SVT_FREE_ARRAY(obj->cdef_searched);
     SVT_FREE_ARRAY(obj->cdef_dir_data);
     SVT_FREE_ARRAY(obj->md_rate_est_ctx);
     SVT_FREE_ARRAY(obj->ref_mv_bank_array);
@@ -939,6 +942,9 @@ static SvtErrorType picture_control_set_ctor(PictureControlSet* object_ptr, Ptr 
     SVT_MALLOC_ARRAY(object_ptr->mse_seg[0], object_ptr->b64_total_count);
     SVT_MALLOC_ARRAY(object_ptr->mse_seg[1], object_ptr->b64_total_count);
     SVT_MALLOC_ARRAY(object_ptr->skip_cdef_seg, object_ptr->b64_total_count);
+    SVT_CALLOC_ARRAY(object_ptr->cdef_waits_for, object_ptr->b64_total_count);
+    SVT_CALLOC_ARRAY(object_ptr->cdef_ready, object_ptr->b64_total_count);
+    SVT_CALLOC_ARRAY(object_ptr->cdef_searched, object_ptr->b64_total_count);
     SVT_MALLOC_ARRAY(object_ptr->cdef_dir_data, object_ptr->b64_total_count);
     SVT_CREATE_MUTEX(object_ptr->rest_search_mutex);
 

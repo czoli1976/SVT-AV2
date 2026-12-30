@@ -436,6 +436,13 @@ typedef struct PictureControlSet {
     uint16_t           dlf_sbs_coded[DLF_EARLY_MAX_SB_ROWS]; // coded superblocks of each row
     int                dlf_rows_done; // rows that are filtered
     bool               dlf_early_busy; // a thread filters a row
+    // Early CDEF search (real time): such a thread also searches 64x64 blocks whose samples are final. Under
+    // enc_dec_sched_mutex, but cdef_searched is only read when no thread codes the picture any more.
+    uint8_t*  cdef_waits_for; // of each block: blocks around it, with itself, that are not coded
+    uint16_t* cdef_ready; // blocks in the order in which they got ready
+    uint32_t  cdef_ready_count;
+    uint32_t  cdef_ready_next; // the first one that no thread has taken
+    uint8_t*  cdef_searched;
     int dlf_tile_qindex[DLF_EARLY_MAX_TILE_COLS]; // of the last superblock of each tile column that has residual
 } PictureControlSet;
 

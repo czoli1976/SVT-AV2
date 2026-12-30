@@ -40,6 +40,8 @@ uint32_t svt_av2_dlf_max_threads(const PictureControlSet* pcs);
 bool svt_av2_dlf_early_allowed(const PictureControlSet* pcs);
 // Filter the next superblock row, that is coded. False if there is nothing to filter in this picture.
 bool svt_av2_dlf_early_row(PictureControlSet* pcs, struct macroblockd* xd);
+// The 16-bit planes with the filtered rows
+uint16_t* svt_av2_dlf_early_plane(const PictureControlSet* pcs, int pli, int* stride);
 // For the tests: 0 when a thread is idle, 1 never, 2 as soon as a row is coded, 3 any of them at random, 4 as 2
 // but the buffers cannot be allocated
 extern int svt_av2_dlf_early_mode;
