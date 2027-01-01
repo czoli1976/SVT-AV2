@@ -177,6 +177,23 @@ static void encode_clip(uint32_t width, uint32_t height, uint32_t frames,
     ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
 }
 
+static void finish_encoder(SvtComponentType *handle) {
+    SvtBufferHeaderType eos{};
+    eos.size = sizeof(eos);
+    eos.flags = SVT_BUFFERFLAG_EOS;
+    eos.pic_type = SVT_AV2_INVALID_PICTURE;
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &eos));
+    for (bool done = false; !done;) {
+        SvtBufferHeaderType *packet = nullptr;
+        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 1));
+        ASSERT_NE(nullptr, packet);
+        done = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
+        svt_av2_enc_release_out_buffer(&packet);
+    }
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit(handle));
+    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
+}
+
 TEST(Nv12InputApiTest, BitExactMatchWithPlanarInRtcMode) {
     for (int8_t preset : {int8_t{12}, int8_t{13}}) {
         EncodedStream planar, nv12, nv21;
@@ -294,21 +311,7 @@ TEST(Nv12InputApiTest, PerFrameMixedPlanarNv12Nv21BitExactMatch) {
         svt_av2_enc_release_out_buffer(&packet);
     }
 
-    SvtBufferHeaderType eos{};
-    eos.size = sizeof(eos);
-    eos.flags = SVT_BUFFERFLAG_EOS;
-    eos.pic_type = SVT_AV2_INVALID_PICTURE;
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &eos));
-    for (bool done = false; !done;) {
-        SvtBufferHeaderType *packet = nullptr;
-        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 1));
-        ASSERT_NE(nullptr, packet);
-        done = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
-        svt_av2_enc_release_out_buffer(&packet);
-    }
-
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit(handle));
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
+    finish_encoder(handle);
     EXPECT_EQ(expected_planar.packets, mixed_packets);
 }
 
@@ -406,20 +409,7 @@ TEST(Nv12InputApiTest, ParseParameterAndStrideValidation) {
     ASSERT_NE(nullptr, packet);
     svt_av2_enc_release_out_buffer(&packet);
 
-    SvtBufferHeaderType eos{};
-    eos.size = sizeof(eos);
-    eos.flags = SVT_BUFFERFLAG_EOS;
-    eos.pic_type = SVT_AV2_INVALID_PICTURE;
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &eos));
-    for (bool done = false; !done;) {
-        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 1));
-        ASSERT_NE(nullptr, packet);
-        done = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
-        svt_av2_enc_release_out_buffer(&packet);
-    }
-
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit(handle));
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
+    finish_encoder(handle);
 }
 
 TEST(Nv12InputApiTest, ResChangeEventValidatesPendingStrides) {
@@ -512,22 +502,7 @@ TEST(Nv12InputApiTest, ResChangeEventValidatesPendingStrides) {
     ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &hdr));
     ASSERT_NO_FATAL_FAILURE(drain_one());
 
-    SvtBufferHeaderType eos{};
-    eos.size = sizeof(eos);
-    eos.flags = SVT_BUFFERFLAG_EOS;
-    eos.pic_type = SVT_AV2_INVALID_PICTURE;
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_send_picture(handle, &eos));
-
-    for (bool done = false; !done;) {
-        SvtBufferHeaderType *packet = nullptr;
-        ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_get_packet(handle, &packet, 1));
-        ASSERT_NE(nullptr, packet);
-        done = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
-        svt_av2_enc_release_out_buffer(&packet);
-    }
-
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit(handle));
-    ASSERT_EQ(SVT_ErrorNone, svt_av2_enc_deinit_handle(handle));
+    finish_encoder(handle);
 }
 
 }  // namespace
