@@ -16,7 +16,6 @@
  * depends on the timing, so the stream must not.
  */
 
-#include <cmath>
 #include <cstdint>
 #include <tuple>
 #include <utility>
@@ -30,104 +29,110 @@ extern "C" int svt_av2_cdef_apply_mode;
 
 namespace {
 
-constexpr int kFrames = 12;
+constexpr int kClipFrames = 12;
 
-// A textured picture that moves, with a flat part that stays the same
-std::vector<uint8_t> make_picture(int w, int h, int n) {
-    std::vector<uint8_t> pic(w * h * 3 / 2, 128);
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            const double v = 40 * std::sin((x + 3 * n) * 0.11) +
-                             40 * std::sin((y - 2 * n) * 0.07) +
-                             (((x + n) ^ y) & 15);
-            pic[y * w + x] = x < w / 4 ? 90 : (uint8_t)(120 + v);
+std::vector<uint8_t> make_cdef_clip_frame(int width, int height, int frame) {
+    const int chroma_w = width >= 2 ? width / 2 : 1;
+    std::vector<uint8_t> frame_bytes(static_cast<size_t>(width) * height * 3 / 2, 128);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const int sample = 72 + ((x * 9 + y * 5 + frame * 13) & 47);
+            frame_bytes[static_cast<size_t>(y) * width + x] =
+                static_cast<uint8_t>(x < width / 5 ? 88 : sample);
         }
     }
-    for (int i = w * h; i < w * h * 3 / 2; i++) {
-        pic[i] = (uint8_t)(128 + 20 * std::sin((i % (w / 2) + 2 * n) * 0.09));
+    uint8_t* chroma = frame_bytes.data() + static_cast<size_t>(width) * height;
+    const int chroma_samples = width * height / 2;
+    for (int i = 0; i < chroma_samples; ++i) {
+        chroma[i] = static_cast<uint8_t>(104 + ((i + frame * 3) % chroma_w));
     }
-    return pic;
+    return frame_bytes;
 }
 
-// early: svt_av2_cdef_early_mode, threads: svt_av2_cdef_apply_mode
-std::vector<uint8_t> encode(int preset, int w, int h, int log2_tiles, int lp,
-                            int early, int threads) {
-    std::vector<uint8_t> stream;
-    SvtComponentType* enc = nullptr;
-    SvtAv2EncConfiguration cfg;
+std::vector<uint8_t> encode_cdef_clip(int preset, int width, int height, int log2_tiles,
+                                      int parallelism, int early, int threads) {
     svt_av2_cdef_early_mode = early;
     svt_av2_cdef_apply_mode = threads;
-    EXPECT_EQ(svt_av2_enc_init_handle(&enc, &cfg), SVT_ErrorNone);
-    cfg.enc_mode = preset;
-    cfg.level_of_parallelism = lp;
-    cfg.tile_rows = log2_tiles;
-    cfg.tile_columns = log2_tiles;
-    cfg.source_width = w;
-    cfg.source_height = h;
-    cfg.frame_rate_numerator = 30;
-    cfg.frame_rate_denominator = 1;
-    cfg.encoder_bit_depth = 8;
-    cfg.pred_structure = LOW_DELAY;
-    cfg.rate_control_mode = SVT_AV2_RC_MODE_CBR;
-    cfg.target_bit_rate = 500 * 1000;
-    cfg.intra_period_length = -1;
-    cfg.rtc = 1;
-    cfg.hierarchical_levels = 0;
-    EXPECT_EQ(svt_av2_enc_set_parameter(enc, &cfg), SVT_ErrorNone);
-    EXPECT_EQ(svt_av2_enc_init(enc), SVT_ErrorNone);
-    for (int n = 0; n <= kFrames; n++) {
-        SvtBufferHeaderType in = {};
-        in.size = sizeof(in);
-        in.pic_type = n ? SVT_AV2_INVALID_PICTURE : SVT_AV2_KEY_PICTURE;
-        std::vector<uint8_t> pic;
-        SvtIOFormat io = {};
-        if (n < kFrames) {
-            pic = make_picture(w, h, n);
-            io.luma = pic.data();
-            io.cb = io.luma + w * h;
-            io.cr = io.cb + w * h / 4;
-            io.y_stride = w;
-            io.cb_stride = io.cr_stride = w / 2;
-            in.n_filled_len = (uint32_t)pic.size();
-            in.p_buffer = (uint8_t*)&io;
-            in.pts = n;
-        } else {
-            in.flags = SVT_BUFFERFLAG_EOS;
-        }
-        EXPECT_EQ(svt_av2_enc_send_picture(enc, &in), SVT_ErrorNone);
+
+    SvtComponentType* encoder = nullptr;
+    SvtAv2EncConfiguration config{};
+    EXPECT_EQ(svt_av2_enc_init_handle(&encoder, &config), SVT_ErrorNone);
+    config.source_width = width;
+    config.source_height = height;
+    config.frame_rate_numerator = 30;
+    config.frame_rate_denominator = 1;
+    config.encoder_bit_depth = 8;
+    config.enc_mode = preset;
+    config.level_of_parallelism = parallelism;
+    config.tile_rows = log2_tiles;
+    config.tile_columns = log2_tiles;
+    config.pred_structure = LOW_DELAY;
+    config.rate_control_mode = SVT_AV2_RC_MODE_CBR;
+    config.target_bit_rate = 500 * 1000;
+    config.intra_period_length = -1;
+    config.rtc = 1;
+    config.hierarchical_levels = 0;
+    EXPECT_EQ(svt_av2_enc_set_parameter(encoder, &config), SVT_ErrorNone);
+    EXPECT_EQ(svt_av2_enc_init(encoder), SVT_ErrorNone);
+
+    const int chroma_w = width >= 2 ? width / 2 : 1;
+    for (int frame = 0; frame < kClipFrames; ++frame) {
+        std::vector<uint8_t> pixels = make_cdef_clip_frame(width, height, frame);
+        SvtIOFormat picture{};
+        picture.luma = pixels.data();
+        picture.cb = picture.luma + width * height;
+        picture.cr = picture.cb + width * height / 4;
+        picture.y_stride = width;
+        picture.cb_stride = chroma_w;
+        picture.cr_stride = chroma_w;
+
+        SvtBufferHeaderType input{};
+        input.size = sizeof(input);
+        input.pic_type = frame ? SVT_AV2_INVALID_PICTURE : SVT_AV2_KEY_PICTURE;
+        input.n_filled_len = static_cast<uint32_t>(pixels.size());
+        input.p_buffer = reinterpret_cast<uint8_t*>(&picture);
+        input.pts = frame;
+        EXPECT_EQ(svt_av2_enc_send_picture(encoder, &input), SVT_ErrorNone);
     }
-    for (bool end = false; !end;) {
-        SvtBufferHeaderType* out = nullptr;
-        const SvtErrorType err = svt_av2_enc_get_packet(enc, &out, 1);
-        if (err != SVT_ErrorNone || !out) {
-            ADD_FAILURE() << "get_packet " << err;
+
+    SvtBufferHeaderType eos{};
+    eos.size = sizeof(eos);
+    eos.flags = SVT_BUFFERFLAG_EOS;
+    eos.pic_type = SVT_AV2_INVALID_PICTURE;
+    EXPECT_EQ(svt_av2_enc_send_picture(encoder, &eos), SVT_ErrorNone);
+
+    std::vector<uint8_t> bitstream;
+    for (bool finished = false; !finished;) {
+        SvtBufferHeaderType* packet = nullptr;
+        const SvtErrorType status = svt_av2_enc_get_packet(encoder, &packet, 1);
+        if (status != SVT_ErrorNone || packet == nullptr) {
+            ADD_FAILURE() << "get_packet " << status;
             break;
         }
-        stream.insert(
-            stream.end(), out->p_buffer, out->p_buffer + out->n_filled_len);
-        end = out->flags & SVT_BUFFERFLAG_EOS;
-        svt_av2_enc_release_out_buffer(&out);
+        bitstream.insert(bitstream.end(), packet->p_buffer,
+                         packet->p_buffer + packet->n_filled_len);
+        finished = (packet->flags & SVT_BUFFERFLAG_EOS) != 0;
+        svt_av2_enc_release_out_buffer(&packet);
     }
-    svt_av2_enc_deinit(enc);
-    svt_av2_enc_deinit_handle(enc);
+
+    svt_av2_enc_deinit(encoder);
+    svt_av2_enc_deinit_handle(encoder);
     svt_av2_cdef_early_mode = 0;
     svt_av2_cdef_apply_mode = 0;
-    return stream;
+    return bitstream;
 }
 
-// preset, width, height, log2 of the tile rows and columns, lp
-using Param = std::tuple<int, int, int, int, int>;
+using ClipParam = std::tuple<int, int, int, int, int>;
 
-class CdefThreadsTest : public ::testing::TestWithParam<Param> {
+class CdefThreadsTest : public ::testing::TestWithParam<ClipParam> {
   protected:
     std::vector<uint8_t> run(int early, int threads) {
-        int preset, w, h, tiles, lp;
-        std::tie(preset, w, h, tiles, lp) = GetParam();
-        return encode(preset, w, h, tiles, lp, early, threads);
+        int preset, width, height, tiles, parallelism;
+        std::tie(preset, width, height, tiles, parallelism) = GetParam();
+        return encode_cdef_clip(preset, width, height, tiles, parallelism, early, threads);
     }
 };
 
-// Search early: never, when a thread is idle, as soon as possible, at random
 TEST_P(CdefThreadsTest, EarlySearchSameStream) {
     const std::vector<uint8_t> never = run(1, 1);
     ASSERT_GT(never.size(), 100u);
@@ -136,7 +141,6 @@ TEST_P(CdefThreadsTest, EarlySearchSameStream) {
     }
 }
 
-// Filter with one thread, the normal choice, two and more than there are rows
 TEST_P(CdefThreadsTest, FilterSameStream) {
     const std::vector<uint8_t> one = run(1, 1);
     ASSERT_GT(one.size(), 100u);
@@ -148,8 +152,8 @@ TEST_P(CdefThreadsTest, FilterSameStream) {
 
 INSTANTIATE_TEST_SUITE_P(
     Rtc, CdefThreadsTest,
-    ::testing::Values(Param(12, 360, 640, 1, 3), Param(13, 360, 640, 1, 3),
-                      Param(12, 642, 362, 1, 2), Param(13, 642, 362, 1, 4),
-                      Param(12, 1280, 720, 1, 5), Param(13, 1280, 720, 1, 3)));
+    ::testing::Values(ClipParam(12, 360, 640, 1, 3), ClipParam(13, 360, 640, 1, 3),
+                      ClipParam(12, 642, 362, 1, 2), ClipParam(13, 642, 362, 1, 4),
+                      ClipParam(12, 1280, 720, 1, 5), ClipParam(13, 1280, 720, 1, 3)));
 
 }  // namespace

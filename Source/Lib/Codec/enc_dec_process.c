@@ -13,6 +13,7 @@
 #include <stdlib.h>
 
 #include "enc_cdef.h"
+#include "random.h"
 #include "svt_psnr.h"
 
 #include "enc_handle.h"
@@ -44,6 +45,13 @@
 #include "avm_compat/av2/encoder/tip_memo.h"
 
 void av2_tile_init(TileInfo* tile, const AV2_COMMON* cm, int row, int col);
+
+// Test-only coin flip for early CDEF mode 3. Uses the encoder LCG, not rand().
+static uint32_t cdef_early_rng = 1;
+
+static int cdef_early_random_bit(void) {
+    return (int)lcg_randint(&cdef_early_rng, 2);
+}
 
 static void update_qindex_for_skipped_sb_row(PictureControlSet* pcs, int sb_row) {
     AV2_COMMON* const cm = pcs->ppcs->av2_cm;
@@ -1794,7 +1802,7 @@ static void filter_early(PictureControlSet* pcs, struct macroblockd* xd, bool id
         int block = -1;
         if (!filter && search &&
             (svt_av2_cdef_early_mode == 0       ? free_thread
-                 : svt_av2_cdef_early_mode == 3 ? rand() % 2
+                 : svt_av2_cdef_early_mode == 3 ? cdef_early_random_bit()
                                                 : true)) {
             block = svt_av2_cdef_take_block(pcs);
         }

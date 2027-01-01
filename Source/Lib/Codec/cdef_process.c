@@ -199,7 +199,10 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
         //all seg based search is done. update total processed segments. if all done, finish the search and perfrom application.
         svt_block_on_mutex(pcs->cdef_search_mutex);
         // The thread that filtered the last row of the picture ends the stage
-        if (apply_task || ++pcs->tot_seg_searched_cdef == pcs->cdef_segments_total_count) {
+        if (!apply_task) {
+            ++pcs->tot_seg_searched_cdef;
+        }
+        if (apply_task || pcs->tot_seg_searched_cdef == pcs->cdef_segments_total_count) {
             // Copy pre-CDEF luma recon for CCSO's classifier
             if (!apply_task && ppcs->ccso_ctrls.enabled) {
                 svt_aom_ccso_build_ext_rec_y(scs, pcs);
