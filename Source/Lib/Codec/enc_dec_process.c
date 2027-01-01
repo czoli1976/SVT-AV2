@@ -46,11 +46,9 @@
 
 void av2_tile_init(TileInfo* tile, const AV2_COMMON* cm, int row, int col);
 
-// Test-only coin flip for early CDEF mode 3. Uses the encoder LCG, not rand().
-static uint32_t cdef_early_rng = 1;
-
-static int cdef_early_random_bit(void) {
-    return (int)lcg_randint(&cdef_early_rng, 2);
+// Test-only coin flip for early CDEF mode 3. Uses this thread's encoder LCG, not rand().
+static int cdef_early_random_bit(EncDecContext* ed_ctx) {
+    return (int)lcg_randint(&ed_ctx->cdef_early_rng, 2);
 }
 
 static void update_qindex_for_skipped_sb_row(PictureControlSet* pcs, int sb_row) {
@@ -153,6 +151,8 @@ SvtErrorType svt_aom_enc_dec_context_ctor(ThreadContext* thread_ctx, const EncHa
     thread_ctx->dctor = enc_dec_context_dctor;
 
     ed_ctx->is_16bit = scs->static_config.encoder_bit_depth > SVT_EIGHT_BIT;
+    // Distinct non-zero seed per coding thread so mode 3 does not share LCG state.
+    ed_ctx->cdef_early_rng = (uint32_t)index + 1;
 
     if (static_config->rtc && static_config->enc_mode >= ENC_M13 && scs->lp > 1) {
         ed_ctx->dlf_xd = svt_aom_dlf_xd_alloc();
@@ -1773,7 +1773,8 @@ CDEF strengths of 64x64 blocks whose samples are final, until there is a block t
 and in their stages, that do what is left. So the output does not depend on how much is done here. The picture cannot leave
 the stage meanwhile: this thread has not reported its own superblocks yet.
 */
-static void filter_early(PictureControlSet* pcs, struct macroblockd* xd, bool idle) {
+static void filter_early(PictureControlSet* pcs, EncDecContext* ed_ctx, bool idle) {
+    struct macroblockd*     xd       = ed_ctx->dlf_xd;
     const AV2_COMMON* const cm       = pcs->ppcs->av2_cm;
     const int               sb_rows  = (cm->mi_params.mi_rows + cm->mib_size - 1) / cm->mib_size;
     const int               sb_cols  = (cm->mi_params.mi_cols + cm->mib_size - 1) / cm->mib_size;
@@ -1802,7 +1803,7 @@ static void filter_early(PictureControlSet* pcs, struct macroblockd* xd, bool id
         int block = -1;
         if (!filter && search &&
             (svt_av2_cdef_early_mode == 0       ? free_thread
-                 : svt_av2_cdef_early_mode == 3 ? cdef_early_random_bit()
+                 : svt_av2_cdef_early_mode == 3 ? cdef_early_random_bit(ed_ctx)
                                                 : true)) {
             block = svt_av2_cdef_take_block(pcs);
         }
@@ -1978,7 +1979,7 @@ SvtErrorType svt_aom_mode_decision_kernel_iter(void* context) {
                     return return_error;
                 }
                 if (share_tile_groups) {
-                    filter_early(pcs, ed_ctx->dlf_xd, !continue_processing);
+                    filter_early(pcs, ed_ctx, !continue_processing);
                 }
                 if (!continue_processing) {
                     break;

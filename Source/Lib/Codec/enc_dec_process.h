@@ -79,6 +79,7 @@ typedef struct EncDecContext {
     uint16_t tile_group_index;
     uint16_t tile_index;
     uint32_t coded_sb_count;
+    uint32_t cdef_early_rng; // test-only coin flip for early CDEF mode 3
 } EncDecContext;
 
 /**************************************
