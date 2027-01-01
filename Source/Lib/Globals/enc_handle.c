@@ -4776,23 +4776,22 @@ static void downsample_2d_nv12_uv_c_skipall(const uint8_t* input_uv, uint32_t in
                                             uint8_t* decim_v, uint32_t decim_v_stride, uint32_t decim_step) {
     const uint32_t input_stripe_stride = input_stride * decim_step;
     const uint32_t half_decim_step     = decim_step >> 1;
+    uint32_t       vertical_index;
 
-    for (input_uv += (size_t)half_decim_step * input_stride; half_decim_step < input_area_height;) {
-        for (uint32_t vertical_index = half_decim_step; vertical_index < input_area_height;
-             vertical_index += decim_step) {
-            const uint8_t* prev_input_line = input_uv - input_stride;
-            for (uint32_t horizontal_index = half_decim_step, decim_horizontal_index = 0;
-                 horizontal_index < input_area_width;
-                 horizontal_index += decim_step, ++decim_horizontal_index) {
-                const size_t pair_idx           = (size_t)(horizontal_index - 1) * 2;
-                decim_u[decim_horizontal_index] = prev_input_line[pair_idx];
-                decim_v[decim_horizontal_index] = prev_input_line[pair_idx + 1];
-            }
-            input_uv += input_stripe_stride;
-            decim_u += decim_u_stride;
-            decim_v += decim_v_stride;
+    for (input_uv += (size_t)half_decim_step * input_stride, vertical_index = half_decim_step;
+         vertical_index < input_area_height;
+         vertical_index += decim_step) {
+        const uint8_t* prev_input_line = input_uv - input_stride;
+        for (uint32_t horizontal_index = half_decim_step, decim_horizontal_index = 0;
+             horizontal_index < input_area_width;
+             horizontal_index += decim_step, ++decim_horizontal_index) {
+            const size_t pair_idx           = (size_t)(horizontal_index - 1) * 2;
+            decim_u[decim_horizontal_index] = prev_input_line[pair_idx];
+            decim_v[decim_horizontal_index] = prev_input_line[pair_idx + 1];
         }
-        break;
+        input_uv += input_stripe_stride;
+        decim_u += decim_u_stride;
+        decim_v += decim_v_stride;
     }
 }
 
