@@ -20,6 +20,8 @@
 extern "C" {
 #endif
 
+#include <stdbool.h>
+
 typedef enum {
     CDEF_FULL_SEARCH,
     CDEF_FAST_SEARCH_LVL1,
@@ -29,15 +31,26 @@ typedef enum {
     CDEF_PICK_METHODS
 } CDEF_PICK_METHOD;
 
+// Planes that the search reads: the picture before CDEF and the source, with 8 or 16 bits per sample
+typedef struct CdefSearchPlanes {
+    const void* rec[3];
+    const void* src[3];
+    int         rec_stride[3];
+    int         src_stride[3];
+    bool        rec_16bit;
+    bool        src_16bit;
+} CdefSearchPlanes;
+
 typedef struct CdefSearchContext {
     uint64_t (*mse[2])[TOTAL_STRENGTHS];
     uint8_t* skip;
     uint16_t cand_mask[2];
 } CdefSearchContext;
 
-void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* ref, AV2_COMMON* cm, MACROBLOCKD* xd,
-                     CDEF_PICK_METHOD pick_method, int rdmult, CdefSearchContext* ctx, int fbc_start, int fbc_end,
-                     int fbr_start, int fbr_end);
+// searched: blocks that are done already (can be NULL)
+void av2_cdef_search(const CdefSearchPlanes* planes, AV2_COMMON* cm, CDEF_PICK_METHOD pick_method,
+                     const uint8_t* searched, CdefSearchContext* ctx, int fbc_start, int fbc_end, int fbr_start,
+                     int fbr_end);
 
 void av2_cdef_finish(AV2_COMMON* cm, CDEF_PICK_METHOD pick_method, int rdmult, CdefSearchContext* ctx);
 

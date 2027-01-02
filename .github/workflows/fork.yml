@@ -145,3 +145,56 @@ jobs:
           run -i t.y4m -n 17 --preset 5 --crf 40 --input-depth 10
           exit $bad
         shell: bash
+
+  tsan:
+    name: Thread sanitizer (${{ matrix.name }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86-64 Linux, os: ubuntu-24.04 }
+          - { name: Arm Linux, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          sudo apt-get update && sudo apt-get install -yq nasm ninja-build
+          flags="-fsanitize=thread -fno-omit-frame-pointer -O1"
+          cmake -B Build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_OUTPUT_DIRECTORY="$PWD/out"
+          cmake --build Build
+      - name: Encode
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          cc -O2 .github/fork/clip.c -o clip -lm
+          ./clip b.y4m 320 180 12 8 0 && ./clip p.y4m 360 640 8 8 0 && ./clip c.y4m 1280 720 6 8 0
+          set +e
+          run() {
+            echo "::group::$*"
+            # ThreadSanitizer needs a fixed address space on current Linux kernels
+            setarch "$(uname -m)" -R ./out/svtav2 "$@" -b out.ivf --progress 0 2>&1 | tee run.log
+            status=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            if [ "$status" != 0 ] || grep -qE 'WARNING: ThreadSanitizer|ERROR: ThreadSanitizer' run.log || [ ! -s out.ivf ]; then
+              echo "- **report: $***" >> "$GITHUB_STEP_SUMMARY"; bad=1
+            else
+              echo "- clean: $*" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            rm -f out.ivf
+          }
+          bad=0
+          run -i b.y4m -n 9 --preset 5 --crf 40 --lp 4
+          run -i b.y4m -n 9 --preset 8 --crf 40 --lp 4
+          # Real-time presets that search CDEF early and filter rows on several threads
+          run -i p.y4m -n 6 --preset 12 --rc 2 --tbr 500 --pred-struct 1 --rtc 1 --lp 3
+          run -i p.y4m -n 6 --preset 13 --rc 2 --tbr 500 --pred-struct 1 --rtc 1 --lp 3
+          run -i c.y4m -n 4 --preset 12 --rc 2 --tbr 800 --pred-struct 1 --rtc 1 --lp 4
+          exit $bad
+        shell: bash

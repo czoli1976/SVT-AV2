@@ -237,18 +237,17 @@ static uint64_t joint_strength_search_dual(int* best_lev0, int* best_lev1, int* 
     return best_tot_mse;
 }
 
-typedef void (*copy_fn_t)(uint16_t* dst, int dstride, const void* src, int src_voffset, int src_hoffset, int sstride,
-                          int vsize, int hsize);
-typedef uint64_t (*compute_cdef_dist_t)(void* dst, int dstride, uint16_t* src, cdef_list* dlist, int cdef_count,
-                                        BLOCK_SIZE bsize, int coeff_shift, int row, int col);
-
-static void copy_sb16_16_highbd(uint16_t* dst, int dstride, const void* src, int src_voffset, int src_hoffset,
-                                int sstride, int vsize, int hsize) {
-    int             r;
-    const uint16_t* src16 = (uint16_t*)src;
-    const uint16_t* base  = &src16[src_voffset * sstride + src_hoffset];
-    for (r = 0; r < vsize; r++) {
-        memcpy(dst + r * dstride, base + r * sstride, hsize * sizeof(*base));
+// Copy a block of a plane to 16 bits per sample
+static void load_block(uint16_t* dst, int dst_stride, const void* plane, int stride, bool is_16bit, int row, int col,
+                       int height, int width) {
+    const size_t offset = (size_t)row * stride + col;
+    if (is_16bit) {
+        const uint16_t* src = (const uint16_t*)plane + offset;
+        for (int r = 0; r < height; r++) {
+            memcpy(dst + (size_t)r * dst_stride, src + (size_t)r * stride, width * sizeof(*src));
+        }
+    } else {
+        svt_convert_8bit_to_16bit((uint8_t*)plane + offset, stride, dst, dst_stride, width, height);
     }
 }
 
@@ -262,20 +261,18 @@ static INLINE void init_src_params(int* src_stride, int* width, int* height, int
 }
 
 /* Compute MSE only on the blocks we filtered. */
-static uint64_t compute_cdef_dist_highbd(void* dst, int dstride, uint16_t* src, cdef_list* dlist, int cdef_count,
-                                         BLOCK_SIZE bsize, int coeff_shift, int row, int col) {
+static uint64_t compute_cdef_dist_highbd(const uint16_t* ref, int ref_stride, uint16_t* src, cdef_list* dlist,
+                                         int cdef_count, BLOCK_SIZE bsize, int coeff_shift) {
     assert(bsize == BLOCK_4X4 || bsize == BLOCK_4X8 || bsize == BLOCK_8X4 || bsize == BLOCK_8X8);
     uint64_t  sum = 0;
     int       bi, bx, by;
-    uint16_t* dst16    = (uint16_t*)dst;
-    uint16_t* dst_buff = &dst16[row * dstride + col];
     int       src_stride, width, height, width_log2, height_log2;
     init_src_params(&src_stride, &width, &height, &width_log2, &height_log2, bsize);
     for (bi = 0; bi < cdef_count; bi++) {
         by = dlist[bi].by;
         bx = dlist[bi].bx;
-        sum += avm_mse_wxh_16bit_highbd(&dst_buff[(by << height_log2) * dstride + (bx << width_log2)],
-                                        dstride,
+        sum += avm_mse_wxh_16bit_highbd((uint16_t*)&ref[(by << height_log2) * ref_stride + (bx << width_log2)],
+                                        ref_stride,
                                         &src[bi << (height_log2 + width_log2)],
                                         src_stride,
                                         width,
@@ -285,10 +282,9 @@ static uint64_t compute_cdef_dist_highbd(void* dst, int dstride, uint16_t* src, 
 }
 
 /* Same as compute_cdef_dist_highbd() for the unfiltered blocks: read them from the filter input, without a copy. */
-static uint64_t compute_unfiltered_dist_highbd(uint16_t* ref, int ref_stride, uint16_t* in, cdef_list* dlist,
-                                               int cdef_count, BLOCK_SIZE bsize, int coeff_shift, int row, int col) {
+static uint64_t compute_unfiltered_dist_highbd(const uint16_t* ref, int ref_stride, uint16_t* in, cdef_list* dlist,
+                                               int cdef_count, BLOCK_SIZE bsize, int coeff_shift) {
     uint64_t  sum         = 0;
-    uint16_t* ref_buff    = &ref[row * ref_stride + col];
     const int width       = block_size_wide[bsize];
     const int height      = block_size_high[bsize];
     const int width_log2  = MI_SIZE_LOG2 + mi_size_wide_log2[bsize];
@@ -297,7 +293,7 @@ static uint64_t compute_unfiltered_dist_highbd(uint16_t* ref, int ref_stride, ui
         const int y = dlist[bi].by << height_log2;
         const int x = dlist[bi].bx << width_log2;
         sum += avm_mse_wxh_16bit_highbd(
-            &ref_buff[y * ref_stride + x], ref_stride, &in[y * CDEF_BSTRIDE + x], CDEF_BSTRIDE, width, height);
+            (uint16_t*)&ref[y * ref_stride + x], ref_stride, &in[y * CDEF_BSTRIDE + x], CDEF_BSTRIDE, width, height);
     }
     return sum >> 2 * coeff_shift;
 }
@@ -420,14 +416,9 @@ static AVM_INLINE void reset_frame_mi_cdef_strength(AV2_COMMON* cm) {
 // Per-segment CDEF strength search: for every 64x64 filter block in this
 // segment's [fbr,fbc] range, compute the per-strength luma/chroma MSE into the
 // shared per-block arrays. The joint strength decision is done once in finish.
-void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* ref, AV2_COMMON* cm, MACROBLOCKD* xd,
-                     CDEF_PICK_METHOD pick_method, int rdmult, CdefSearchContext* ctx, int fbc_start, int fbc_end,
-                     int fbr_start, int fbr_end) {
-    (void)rdmult;
-    cm->cdef_info.cdef_on_skip_txfm_frame_enable = (cm->seq_params.enable_cdef_on_skip_txfm ==
-                                                    CDEF_ON_SKIP_TXFM_DISABLED)
-        ? 0
-        : 1;
+void av2_cdef_search(const CdefSearchPlanes* planes, AV2_COMMON* cm, CDEF_PICK_METHOD pick_method,
+                     const uint8_t* searched, CdefSearchContext* ctx, int fbc_start, int fbc_end, int fbr_start,
+                     int fbr_end) {
     if (pick_method == CDEF_PICK_FROM_Q) {
         return; // Q-derived strengths: set in finish
     }
@@ -448,9 +439,8 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
         6;
     const int damping         = AVMMIN(3 + damping_offset, 6);
     const int total_strengths = nb_cdef_strengths[pick_method];
-    DECLARE_ALIGNED(32, uint16_t, tmp_dst[1 << (MAX_SB_SIZE_LOG2 * 2)]);
+    DECLARE_ALIGNED(32, uint16_t, tmp_dst[CDEF_BSTRIDE << MAX_SB_SIZE_LOG2]);
     const int num_planes = av2_num_planes(cm);
-    av2_setup_dst_planes(xd->plane, frame, 0, 0, 0, num_planes, NULL);
 
     uint64_t (*mse[2])[TOTAL_STRENGTHS];
     mse[0] = ctx->mse[0];
@@ -461,23 +451,16 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
     int       mi_high_l2[3];
     int       xdec[3];
     int       ydec[3];
-    uint16_t* ref_buffer[3] = {ref->y_buffer, ref->u_buffer, ref->v_buffer};
-    int       ref_stride[3] = {ref->y_stride, ref->uv_stride, ref->uv_stride};
 
     for (int pli = 0; pli < num_planes; pli++) {
-        xdec[pli]       = xd->plane[pli].subsampling_x;
-        ydec[pli]       = xd->plane[pli].subsampling_y;
+        xdec[pli]       = pli ? cm->seq_params.subsampling_x : 0;
+        ydec[pli]       = pli ? cm->seq_params.subsampling_y : 0;
         bsize[pli]      = ydec[pli] ? (xdec[pli] ? BLOCK_4X4 : BLOCK_8X4) : (xdec[pli] ? BLOCK_4X8 : BLOCK_8X8);
-        mi_wide_l2[pli] = MI_SIZE_LOG2 - xd->plane[pli].subsampling_x;
-        mi_high_l2[pli] = MI_SIZE_LOG2 - xd->plane[pli].subsampling_y;
+        mi_wide_l2[pli] = MI_SIZE_LOG2 - xdec[pli];
+        mi_high_l2[pli] = MI_SIZE_LOG2 - ydec[pli];
     }
 
-    copy_fn_t           copy_fn;
-    compute_cdef_dist_t compute_cdef_dist_fn;
-
-    copy_fn              = copy_sb16_16_highbd;
-    compute_cdef_dist_fn = compute_cdef_dist_highbd;
-
+    DECLARE_ALIGNED(32, uint16_t, src_block[CDEF_BSTRIDE << MAX_SB_SIZE_LOG2]); // the source of 8-bit planes
     DECLARE_ALIGNED(32, uint16_t, inbuf[CDEF_INBUF_SIZE]);
     uint16_t* const in          = inbuf + CDEF_VBORDER * CDEF_BSTRIDE + CDEF_HBORDER;
     const int       coeff_shift = AVMMAX(cm->seq_params.bit_depth - 8, 0);
@@ -485,7 +468,10 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
     // skip arrays by absolute filter-block position (fb = fbr * nhfb + fbc).
     for (int fbr = fbr_start; fbr < fbr_end; ++fbr) {
         for (int fbc = fbc_start; fbc < fbc_end; ++fbc) {
-            const int fb  = fbr * nhfb + fbc;
+            const int fb = fbr * nhfb + fbc;
+            if (searched && searched[fb]) {
+                continue;
+            }
             ctx->skip[fb] = 1;
             // No filtering if the entire filter block is skipped
             if (cm->cdef_info.cdef_on_skip_txfm_frame_enable == 0 &&
@@ -562,14 +548,31 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
                 const int col   = fbc * MI_SIZE_64X64 << mi_wide_l2[pli];
                 // The input window does not depend on the strength, and
                 // av2_cdef_filter_fb() does not modify 'in', so copy it only once.
-                copy_fn(&in[(-yoff * CDEF_BSTRIDE - xoff)],
-                        CDEF_BSTRIDE,
-                        xd->plane[pli].dst.buf,
-                        row - yoff,
-                        col - xoff,
-                        xd->plane[pli].dst.stride,
-                        ysize,
-                        xsize);
+                load_block(&in[-yoff * CDEF_BSTRIDE - xoff],
+                           CDEF_BSTRIDE,
+                           planes->rec[pli],
+                           planes->rec_stride[pli],
+                           planes->rec_16bit,
+                           row - yoff,
+                           col - xoff,
+                           ysize,
+                           xsize);
+                const uint16_t* ref        = src_block;
+                int             ref_stride = CDEF_BSTRIDE;
+                if (planes->src_16bit) {
+                    ref_stride = planes->src_stride[pli];
+                    ref        = (const uint16_t*)planes->src[pli] + (size_t)row * ref_stride + col;
+                } else {
+                    load_block(src_block,
+                               CDEF_BSTRIDE,
+                               planes->src[pli],
+                               planes->src_stride[pli],
+                               false,
+                               row,
+                               col,
+                               nvb << mi_high_l2[pli],
+                               nhb << mi_wide_l2[pli]);
+                }
                 // The filter derives the block directions on the first filtered luma strength. With a reduced luma
                 // set that may never happen, and chroma needs them
                 if (pli == 0 && ctx->cand_mask[0] && !(ctx->cand_mask[0] == 1 && ctx->cand_mask[1] == 1)) {
@@ -590,7 +593,7 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
                     uint64_t curr_mse;
                     if (pri_strength == 0 && sec_strength == 0) {
                         curr_mse = compute_unfiltered_dist_highbd(
-                            ref_buffer[pli], ref_stride[pli], in, dlist, cdef_count, bsize[pli], coeff_shift, row, col);
+                            ref, ref_stride, in, dlist, cdef_count, bsize[pli], coeff_shift);
                     } else {
                         av2_cdef_filter_fb(NULL,
                                            tmp_dst,
@@ -609,15 +612,8 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG* frame, const YV12_BUFFER_CONFIG* 
                                            damping,
                                            coeff_shift,
                                            0);
-                        curr_mse = compute_cdef_dist_fn(ref_buffer[pli],
-                                                        ref_stride[pli],
-                                                        tmp_dst,
-                                                        dlist,
-                                                        cdef_count,
-                                                        bsize[pli],
-                                                        coeff_shift,
-                                                        row,
-                                                        col);
+                        curr_mse = compute_cdef_dist_highbd(
+                            ref, ref_stride, tmp_dst, dlist, cdef_count, bsize[pli], coeff_shift);
                     }
                     // Store per-strength MSE by absolute fb index; the unfiltered (gi==0)
                     // value is accumulated later, when the searched blocks are compacted.

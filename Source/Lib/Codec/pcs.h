@@ -222,6 +222,13 @@ typedef struct PictureControlSet {
     Byte         cdef_input_source[3]; // Input video
     uint16_t*    cdef_shadow_recon[3];
     uint16_t*    cdef_shadow_src[3];
+    // CDEF filter on several threads: unfiltered lines around the borders of the 64-line rows, next row, all rows, rows that
+    // are not filtered yet and tasks in the queue. Under cdef_search_mutex.
+    uint16_t*    cdef_border_lines[3];
+    int32_t      cdef_next_row;
+    int32_t      cdef_rows;
+    int32_t      cdef_rows_left;
+    uint32_t     cdef_apply_tasks;
     uint16_t*    ccso_ext_rec_y;
     uint8_t*     ccso_ext_rec_y8; // the one of 8-bit encodes
     CcsoCtx      ccso_ctx; // persistent CCSO search state, grown on demand
@@ -429,6 +436,13 @@ typedef struct PictureControlSet {
     uint16_t           dlf_sbs_coded[DLF_EARLY_MAX_SB_ROWS]; // coded superblocks of each row
     int                dlf_rows_done; // rows that are filtered
     bool               dlf_early_busy; // a thread filters a row
+    // Early CDEF search (real time): such a thread also searches 64x64 blocks whose samples are final. Under
+    // enc_dec_sched_mutex, but cdef_searched is only read when no thread codes the picture any more.
+    uint8_t*  cdef_waits_for; // of each block: blocks around it, with itself, that are not coded
+    uint16_t* cdef_ready; // blocks in the order in which they got ready
+    uint32_t  cdef_ready_count;
+    uint32_t  cdef_ready_next; // the first one that no thread has taken
+    uint8_t*  cdef_searched;
     int dlf_tile_qindex[DLF_EARLY_MAX_TILE_COLS]; // of the last superblock of each tile column that has residual
 } PictureControlSet;
 

@@ -130,10 +130,12 @@ between the DLF process and the restoration process. CCSO also runs inside
 this process (see [CCSO Appendix](Appendix-CCSO.md)).
 
 **Input preparation.** At the end of the DLF process, when CDEF is enabled for
-the picture, `enc_cdef.c: svt_aom_cdef_build_shadows()` builds 16-bit copies of
-the deblocked recon and of the source. All the CDEF steps then work on these
-copies. The CCSO steps of 10-bit encodes also use them; 8-bit encodes run CCSO
-on the 8-bit recon and source (see the CCSO appendix).
+the picture, `enc_cdef.c: svt_aom_cdef_build_shadows()` builds a 16-bit copy of
+the deblocked recon, on which the filter works. The strength search reads the
+recon and the source directly, one filter block at a time. The CCSO steps of
+10-bit encodes also use the copy of the recon, and one of the source that is
+only built for them; 8-bit encodes run CCSO on the 8-bit recon and source (see
+the CCSO appendix).
 
 **Segments.** The CDEF search is split into segments, one CDEF task each. The
 segment grid is set by `enc_handle.c: set_segments_numbers()`:
@@ -144,6 +146,25 @@ segment grid is set by `enc_handle.c: set_segments_numbers()`:
   1080p and 6 above.
 
 Several CDEF threads (`cdef_process_init_count`) handle the segments.
+
+**Early search.** In real-time mode at presets 12 and 13, with several threads,
+part of the search can run while the picture is still being coded. A coding
+thread that has no block to code takes one 64x64 block at a time and searches
+its strengths (`enc_dec_process.c: filter_early()`,
+`enc_cdef.c: svt_av2_cdef_search_early()`). Coding always goes first.
+
+- The search of a block also reads 2 lines above and below it and 8 columns on
+  each side. Without deblocking, a block is ready when it and the 8 blocks
+  around it are coded. With deblocking, the blocks of a superblock row are ready
+  when the next row is deblocked (or their own, for the last row). This only
+  happens in pictures that are deblocked early.
+- The segment search skips the blocks that are done
+  (`pcs->cdef_searched`). The frame decision still waits for the whole picture,
+  so the output does not depend on which blocks were searched early.
+- It is off with VBR or a maximum bitrate, where a picture can be coded again,
+  and with superblocks larger than 64x64.
+
+`test/EarlyCdefTest.cc` compares the streams.
 
 The steps for a picture are:
 
@@ -178,8 +199,13 @@ The steps for a picture are:
     - It writes `cdef_strength` into the mode info of each 64x64 block and
       fills `cm->cdef_info`.
 3. **Apply.** `enc_cdef.c: svt_av2_cdef_frame()` applies CDEF to the recon copy
-   with `cdef.c: av2_cdef_frame()` and writes it back to the recon. This
-   happens only when at least one strength is non-zero and the CDEF output is
+   with `cdef.c: av2_cdef_frame()` and writes it back to the recon. In
+   real-time mode with several threads and at least 460800 luma samples (as
+   many as in 1280x360), the thread saves the unfiltered lines around the
+   borders of the 64-line rows (`svt_av2_cdef_rows_init()`), wakes other CDEF
+   threads, and all of them filter rows (`svt_av2_cdef_rows()`) until none is
+   left.
+   This happens only when at least one strength is non-zero and the CDEF output is
    read: the picture is a reference, a later in-loop filter search reads it
    (CCSO is enabled for the picture, loop restoration is on for the picture,
    or the sequence enables GDF), TIP direct output is possible, or recon

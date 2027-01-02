@@ -45,12 +45,17 @@ static void set_unscaled_input_16bit(PictureControlSet* pcs) {
     }
 }
 
+// Segment index of the tasks that help to filter the picture once its strengths are known
+#define CDEF_APPLY_TASK UINT32_MAX
+
 /**************************************
  * Cdef Context
  **************************************/
 typedef struct CdefContext {
     Fifo* cdef_input_fifo_ptr;
     Fifo* cdef_output_fifo_ptr;
+    // Sends the filter tasks back to the CDEF threads
+    Fifo* cdef_feedback_fifo_ptr;
     // Per-thread CDEF block context (opaque MACROBLOCKD), allocated once in the ctor.
     void* cdef_xd;
 } CdefContext;
@@ -77,8 +82,31 @@ SvtErrorType svt_aom_cdef_context_ctor(ThreadContext* thread_ctx, const EncHandl
     cdef_ctx->cdef_output_fifo_ptr = svt_system_resource_get_producer_fifo(enc_handle_ptr->cdef_results_resource_ptr,
                                                                            index);
 
+    cdef_ctx->cdef_feedback_fifo_ptr = svt_system_resource_get_producer_fifo(
+        enc_handle_ptr->dlf_results_resource_ptr, enc_handle_ptr->scs_instance->scs->dlf_process_init_count + index);
+
     // Per-thread CDEF block context, allocated once at init.
     cdef_ctx->cdef_xd = svt_aom_cdef_xd_alloc();
+    return SVT_ErrorNone;
+}
+
+// There is always a free object for the tasks: a picture has cdef_process_init_count - 1 of them at most in the queue
+static SvtErrorType post_apply_tasks(Fifo* fifo, ObjectWrapper* pcs_wrapper, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        ObjectWrapper* wrapper = NULL;
+        SvtErrorType   err     = svt_get_empty_object(fifo, &wrapper);
+        if (err != SVT_ErrorNone) {
+            return err;
+        }
+        DlfResults* task    = (DlfResults*)wrapper->object_ptr;
+        task->pcs_wrapper   = pcs_wrapper;
+        task->segment_index = CDEF_APPLY_TASK;
+        err                 = svt_post_full_object(wrapper);
+        if (err != SVT_ErrorNone) {
+            svt_release_object(wrapper);
+            return err;
+        }
+    }
     return SVT_ErrorNone;
 }
 
@@ -107,6 +135,19 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
 
         dlf_results                   = (DlfResults*)dlf_results_wrapper->object_ptr;
         pcs                           = (PictureControlSet*)dlf_results->pcs_wrapper->object_ptr;
+
+        // Help to filter the picture. A task can come late, when all rows are taken or even when the picture is done and
+        // its control set has another one: it only uses the control set once it has a row, that keeps the picture here.
+        const bool apply_task = dlf_results->segment_index == CDEF_APPLY_TASK;
+        if (apply_task) {
+            svt_block_on_mutex(pcs->cdef_search_mutex);
+            pcs->cdef_apply_tasks--;
+            svt_release_mutex(pcs->cdef_search_mutex);
+            if (!svt_av2_cdef_rows(pcs, context_ptr->cdef_xd, false)) {
+                svt_release_object(dlf_results_wrapper);
+                return SVT_ErrorNone;
+            }
+        }
         PictureParentControlSet* ppcs = pcs->ppcs;
         scs                           = pcs->scs;
 
@@ -149,23 +190,27 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
         Av1Common* cm                         = pcs->ppcs->av1_cm;
         CdefInfo*           av2_cdef          = &pcs->ppcs->av2_cm->cdef_info;
         CdefSearchControls* cdef_search_ctrls = &pcs->ppcs->cdef_search_ctrls;
-        if (!cdef_search_ctrls->use_reference_cdef_fs && !cdef_search_ctrls->use_qp_strength) {
+        if (!apply_task && !cdef_search_ctrls->use_reference_cdef_fs && !cdef_search_ctrls->use_qp_strength) {
             if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level) {
                 // Per-segment CDEF strength search (fills the shared per-block MSE).
-                svt_av2_cdef_search(scs, pcs, dlf_results->segment_index, context_ptr->cdef_xd);
+                svt_av2_cdef_search(pcs, dlf_results->segment_index);
             }
         }
         //all seg based search is done. update total processed segments. if all done, finish the search and perfrom application.
         svt_block_on_mutex(pcs->cdef_search_mutex);
-
-        pcs->tot_seg_searched_cdef++;
-        if (pcs->tot_seg_searched_cdef == pcs->cdef_segments_total_count) {
+        // The thread that filtered the last row of the picture ends the stage
+        if (!apply_task) {
+            ++pcs->tot_seg_searched_cdef;
+        }
+        if (apply_task || pcs->tot_seg_searched_cdef == pcs->cdef_segments_total_count) {
             // Copy pre-CDEF luma recon for CCSO's classifier
-            if (ppcs->ccso_ctrls.enabled) {
+            if (!apply_task && ppcs->ccso_ctrls.enabled) {
                 svt_aom_ccso_build_ext_rec_y(scs, pcs);
             }
 
-            if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level) {
+            if (apply_task) {
+                // The strengths are set and all rows are filtered
+            } else if (scs->seq_header.cdef_level && pcs->ppcs->cdef_level) {
                 // Once all segments are searched: pick the frame's strengths (joint
                 // RD search, or the QP / reference shortcut) in a single call.
                 svt_av2_cdef_finish(pcs);
@@ -177,7 +222,24 @@ SvtErrorType svt_aom_cdef_kernel_iter(void* context) {
                     // Do application iff there are non-zero filters
                     if (av2_cdef->cdef_strengths[0] != 0 || av2_cdef->cdef_uv_strengths[0] != 0 ||
                         av2_cdef->nb_cdef_strengths != 1) {
-                        svt_av2_cdef_frame(scs, pcs, context_ptr->cdef_xd);
+                        const uint32_t threads = svt_av2_cdef_apply_threads(pcs);
+                        if (threads > 1 && svt_av2_cdef_rows_init(scs, pcs)) {
+                            // Other CDEF threads can help. The rows do not wait for them: this thread takes rows too.
+                            // Row 0 is its own from the start: until it is filtered, the others cannot end the stage.
+                            const uint32_t new_tasks = threads - 1 - AOMMIN(pcs->cdef_apply_tasks, threads - 1);
+                            pcs->cdef_apply_tasks += new_tasks;
+                            svt_release_mutex(pcs->cdef_search_mutex);
+                            const SvtErrorType err = post_apply_tasks(
+                                context_ptr->cdef_feedback_fifo_ptr, dlf_results->pcs_wrapper, new_tasks);
+                            const bool last_row = svt_av2_cdef_rows(pcs, context_ptr->cdef_xd, true);
+                            if (err != SVT_ErrorNone || !last_row) {
+                                svt_release_object(dlf_results_wrapper);
+                                return err;
+                            }
+                            svt_block_on_mutex(pcs->cdef_search_mutex);
+                        } else {
+                            svt_av2_cdef_frame(scs, pcs, context_ptr->cdef_xd);
+                        }
                     }
                 }
             } else {
