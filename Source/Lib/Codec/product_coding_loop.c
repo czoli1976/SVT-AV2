@@ -3852,8 +3852,10 @@ void svt_aom_md_load_sb_neighbor_arrays(PictureControlSet* pcs, ModeDecisionCont
     const uint16_t tile_idx = ctx->tile_index;
     const uint32_t pic_w    = pcs->ppcs->aligned_width;
     const uint32_t pic_h    = pcs->ppcs->aligned_height;
-    const uint32_t sb_w     = MIN(ctx->sb_size, pic_w - ctx->sb_origin_x);
-    const uint32_t sb_h     = MIN(ctx->sb_size, pic_h - ctx->sb_origin_y);
+    // ctx->sb_size is the sequence size. Key frames of a 256 sequence use 128.
+    const uint32_t frame_sb_size = block_size_wide[svt_aom_get_frame_sb_bsize(pcs->scs, pcs->slice_type)];
+    const uint32_t sb_w          = MIN(frame_sb_size, pic_w - ctx->sb_origin_x);
+    const uint32_t sb_h          = MIN(frame_sb_size, pic_h - ctx->sb_origin_y);
     const uint32_t ss_x     = get_chroma_ssx(ctx->color_format);
     const uint32_t ss_y     = get_chroma_ssy(ctx->color_format);
     const uint8_t  depth    = MD_NEIGHBOR_ARRAY_INDEX;
@@ -3962,8 +3964,10 @@ void svt_aom_md_publish_sb_neighbor_arrays(PictureControlSet* pcs, ModeDecisionC
     const uint16_t tile_idx = ctx->tile_index;
     const uint32_t pic_w    = pcs->ppcs->aligned_width;
     const uint32_t pic_h    = pcs->ppcs->aligned_height;
-    const uint32_t sb_w     = MIN(ctx->sb_size, pic_w - ctx->sb_origin_x);
-    const uint32_t sb_h     = MIN(ctx->sb_size, pic_h - ctx->sb_origin_y);
+    // ctx->sb_size is the sequence size. Key frames of a 256 sequence use 128.
+    const uint32_t frame_sb_size = block_size_wide[svt_aom_get_frame_sb_bsize(pcs->scs, pcs->slice_type)];
+    const uint32_t sb_w          = MIN(frame_sb_size, pic_w - ctx->sb_origin_x);
+    const uint32_t sb_h          = MIN(frame_sb_size, pic_h - ctx->sb_origin_y);
     const uint32_t ss_x     = get_chroma_ssx(ctx->color_format);
     const uint32_t ss_y     = get_chroma_ssy(ctx->color_format);
 
