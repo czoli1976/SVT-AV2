@@ -47,6 +47,7 @@
 #endif // _WIN32
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
+#include <pthread/qos.h>
 #endif
 #if PRINTF_TIME
 #include <time.h>
@@ -66,6 +67,38 @@ static void* dummy_func(void* arg) {
     (void)arg;
     return NULL;
 }
+
+#ifdef __APPLE__
+struct svt_thread_start {
+    void* (*run)(void*);
+    void* arg;
+    bool  urgent;
+};
+
+static bool svt_env_flag_set(const char* name) {
+    const char* value = getenv(name);
+    return value != NULL && value[0] != '\0';
+}
+
+// Optional Apple QoS for encoder workers. Off unless AV2CALL_URGENT_THREADS or
+// SVT_AV2_URGENT_THREADS is set to a non-empty value. Read once at thread creation.
+// AV2CALL_URGENT_THREADS is the name livekit-workbench PR 25 already sets.
+static bool svt_urgent_threads_enabled(void) {
+    return svt_env_flag_set("AV2CALL_URGENT_THREADS") || svt_env_flag_set("SVT_AV2_URGENT_THREADS");
+}
+
+static void* svt_thread_trampoline(void* start) {
+    struct svt_thread_start thread = *(struct svt_thread_start*)start;
+    free(start);
+    if (thread.urgent) {
+        const int qos_error = pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, -3);
+        if (qos_error) {
+            SVT_WARN("Failed to set encoder thread QoS: %s\n", strerror(qos_error));
+        }
+    }
+    return thread.run(thread.arg);
+}
+#endif
 
 // These can stay with pthread_once_t since this is specific to pthreads implementation
 static pthread_once_t checked_once = PTHREAD_ONCE_INIT;
@@ -177,7 +210,28 @@ Handle svt_create_thread(void* thread_function(void*), void* thread_context) {
     }
 
     int ret;
-    if ((ret = pthread_create(th, &attr, thread_function, thread_context))) {
+#ifdef __APPLE__
+    if (svt_urgent_threads_enabled()) {
+        struct svt_thread_start* start = (struct svt_thread_start*)malloc(sizeof(*start));
+        if (start == NULL) {
+            SVT_ERROR("Failed to allocate thread start context\n");
+            free(th);
+            pthread_attr_destroy(&attr);
+            return NULL;
+        }
+        start->run    = thread_function;
+        start->arg    = thread_context;
+        start->urgent = true;
+        ret           = pthread_create(th, &attr, svt_thread_trampoline, start);
+        if (ret) {
+            free(start);
+        }
+    } else
+#endif
+    {
+        ret = pthread_create(th, &attr, thread_function, thread_context);
+    }
+    if (ret) {
         SVT_ERROR("Failed to create thread: %s\n", strerror(ret));
         free(th);
         pthread_attr_destroy(&attr);
