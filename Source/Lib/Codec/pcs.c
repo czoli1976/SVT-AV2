@@ -211,6 +211,7 @@ static void picture_control_set_dctor(Ptr p) {
     SVT_DESTROY_MUTEX(obj->entropy_coding_pic_mutex);
     SVT_DESTROY_MUTEX(obj->intra_mutex);
     SVT_DESTROY_MUTEX(obj->enc_dec_sched_mutex);
+    SVT_DESTROY_MUTEX(obj->md_na_mutex);
     SVT_DESTROY_MUTEX(obj->cdef_search_mutex);
     SVT_DESTROY_MUTEX(obj->rest_search_mutex);
 }
@@ -933,6 +934,7 @@ static SvtErrorType picture_control_set_ctor(PictureControlSet* object_ptr, Ptr 
 
     SVT_CREATE_MUTEX(object_ptr->intra_mutex);
     SVT_CREATE_MUTEX(object_ptr->enc_dec_sched_mutex);
+    SVT_CREATE_MUTEX(object_ptr->md_na_mutex);
 
     SVT_CREATE_MUTEX(object_ptr->cdef_search_mutex);
 
